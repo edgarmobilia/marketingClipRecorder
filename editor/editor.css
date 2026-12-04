@@ -1309,3 +1309,38 @@ body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select:
 .tl-item-audio:hover .tl-fade, .tl-item-audio.active .tl-fade { opacity: 1; }
 .media-thumb.sound { background: linear-gradient(135deg, #0f3d30, #12251f); font-size: 22px; }
 .panel-sub { border-top: 1px solid var(--border); }
+
+/* Transitions on the video track */
+.tl-trans {
+  position: absolute;
+  top: 10px; bottom: 10px;
+  z-index: 6;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.08), rgba(255,255,255,0.35), rgba(255,255,255,0.08));
+  border: 1px solid rgba(255,255,255,0.85);
+  display: flex; align-items: center; justify-content: center;
+  color: #fff;
+  font-size: 14px;
+  cursor: ew-resize;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+  backdrop-filter: blur(2px);
+}
+.tl-trans:hover { background: rgba(255,255,255,0.4); }
+.tl-trans-add {
+  position: absolute;
+  top: 50%;
+  width: 20px; height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  border: 1px solid #fff;
+  background: #2a2a32;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 6;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.tl-track-video:hover .tl-trans-add, .tl-trans-add:focus-visible { opacity: 1; }
+.tl-trans-add:hover { background: var(--accent); border-color: var(--accent); }

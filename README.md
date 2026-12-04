@@ -119,6 +119,11 @@ slider, or **Fit**). The **+** on each row adds one at the playhead.
   zoom to shift it, its edges to change the zoom-in / zoom-out time, its dot to move the click; double-click turns it
   on or off.
 
+- **Transitions**: hover a cut on the video track and press its **+** for a cross-fade, then click the block to pick
+  another look — *Cross-fade*, *Dip to black*, *Flash*, *Push* left / right / up, *Wipe*, *Zoom through*, *Blur* —
+  or a length; drag the block sideways to make it longer or shorter. The next clip overlaps the previous one for the
+  length of the transition (the video gets that much shorter) and the sound cross-fades too. The Clips tab and the
+  clip's right-click menu have the same choices.
 - **Music and sound effects**: import MP3, WAV, M4A, OGG or FLAC in the Media tab and drop them on the **Audio**
   row (or *+ At playhead* / *+ From start*). Sounds stay at their time in the final video when you edit the clips,
   overlap freely and are mixed with the clips' own sound. Each shows its waveform and volume line: drag it to move,

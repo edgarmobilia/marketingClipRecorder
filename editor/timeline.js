@@ -224,7 +224,8 @@ function mediaHue(id) {
 }
 
 function drawVideoTrack(row) {
-  for (const { clip: c, start, end } of clipLayout()) {
+  const lay = clipLayout();
+  for (const { clip: c, start, end } of lay) {
     const el = document.createElement('div');
     const sel = c.id === selectedClipId;
     el.className = 'tl-clip' + (sel ? ' active' : '') + (c.speed !== 1 ? ' speed' : '');
@@ -266,6 +267,81 @@ function drawVideoTrack(row) {
     el.addEventListener('dblclick', () => { selectClip(c.id, false); switchTab('cuts'); });
     row.appendChild(el);
   }
+  // Transitions: a block over the overlap, or a "+" on each plain cut
+  for (const l of lay.slice(1)) {
+    if (l.tr > 0) {
+      const fx = TRANSITIONS[l.clip.transition.type];
+      const b = document.createElement('div');
+      b.className = 'tl-trans';
+      b.style.left = msToX(l.start) + 'px';
+      b.style.width = Math.max(14, msToX(l.tr)) + 'px';
+      b.innerHTML = `<span>${fx.icon}</span>`;
+      b.title = `${fx.label} · ${(l.tr / 1000).toFixed(1)} s\nClick to change · drag sideways to make it longer or shorter`;
+      b.addEventListener('pointerdown', e => startTransitionDrag(e, l));
+      b.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); openTransitionMenu(e, l.clip); });
+      row.appendChild(b);
+    } else {
+      const add = document.createElement('button');
+      add.className = 'tl-trans-add';
+      add.style.left = msToX(l.start) + 'px';
+      add.textContent = '+';
+      add.title = 'Add a transition here';
+      add.setAttribute('aria-label', 'Add a transition between these clips');
+      add.addEventListener('pointerdown', e => e.stopPropagation());
+      add.addEventListener('click', e => {
+        try { setTransition(l.clip.id, 'fade', TRANSITION_DEFAULT_MS); } catch (err) { flashTimelineHint(err.message); }
+        e.stopPropagation();
+      });
+      row.appendChild(add);
+    }
+  }
+}
+
+// Click a transition block: menu; drag it sideways: duration
+function startTransitionDrag(e, l) {
+  if (e.button !== 0) return;
+  e.stopPropagation();
+  e.preventDefault();
+  const c = l.clip;
+  const startX = e.clientX;
+  const orig = c.transition.duration;
+  let moved = false;
+  pushHistory();
+  tlDragging = { kind: 'transition' };
+  const onMove = (ev) => {
+    if (!moved && Math.abs(ev.clientX - startX) < 3) return;
+    moved = true;
+    c.transition = normalizeTransition({ ...c.transition, duration: orig + xToMs(ev.clientX - startX) * 2 });
+    drawTimeline();
+    flashTimelineHint(`${TRANSITIONS[c.transition.type].label} · ${(transitionMs(clips.indexOf(c)) / 1000).toFixed(1)} s`);
+  };
+  const onUp = (ev) => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    tlDragging = null;
+    if (!moved) {
+      undoStack.pop();
+      openTransitionMenu(ev, c);
+      return;
+    }
+    projectChanged();
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+}
+
+function openTransitionMenu(e, c) {
+  const cur = c.transition;
+  const dur = cur ? cur.duration : TRANSITION_DEFAULT_MS;
+  showMenu(e, [
+    ...Object.entries(TRANSITIONS).map(([k, fx]) =>
+      [`${cur && cur.type === k ? '● ' : ''}${fx.icon} ${fx.label}`, () => setTransition(c.id, k, dur)]),
+    null,
+    ...[300, 500, 800, 1200].map(ms =>
+      [`${cur && cur.duration === ms ? '● ' : ''}${(ms / 1000).toFixed(1)} s`, () => setTransition(c.id, (cur && cur.type) || 'fade', ms)]),
+    null,
+    ['✕ No transition (cut)', () => setTransition(c.id, null)],
+  ]);
 }
 
 function itemBar(it, lanes, laneH = LANE_H) {
@@ -625,6 +701,7 @@ function openClipMenu(e, c) {
     ['✂ Split at playhead (S)', () => splitClipAt(playheadMs)],
     ['⧉ Duplicate (Ctrl+D)', () => duplicateClip(c.id)],
     [c.volume === 0 ? '🔊 Unmute' : '🔇 Mute', () => updateClip(c.id, { volume: c.volume === 0 ? 1 : 0 })],
+    ...(clips.indexOf(c) > 0 ? [['✨ Transition from the previous clip…', () => openTransitionMenu(e, c)]] : []),
     null,
     ...SPEED_CHOICES.map(sp => [`${sp === c.speed ? '● ' : ''}Speed ${sp}×`, () => updateClip(c.id, { speed: sp })]),
     null,

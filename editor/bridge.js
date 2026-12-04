@@ -221,6 +221,8 @@ function serializeClip(l) {
     volume: c.volume,
     start_sec: round(l.start / 1000),   // where it plays in the final video
     end_sec: round(l.end / 1000),
+    // Into this clip from the previous one; overlaps the previous clip by duration_sec
+    transition: c.transition && l.tr > 0 ? { type: c.transition.type, duration_sec: round(l.tr / 1000) } : null,
   };
 }
 
@@ -256,6 +258,7 @@ function serializeTimeline() {
     duration_sec: round(programDurationMs() / 1000),
     clips: clipLayout().map(serializeClip),
     audio_clips: [...audioClips].sort((a, b) => a.start - b.start).map(serializeAudioClip),
+    transition_types: Object.fromEntries(Object.entries(TRANSITIONS).map(([k, fx]) => [k, fx.desc])),
     // Stretches of the recording that are not in the final video
     cuts: cutRanges(MAIN_MEDIA).map(r => ({ start_sec: round(r.start / 1000), end_sec: round(r.end / 1000) })),
   };
@@ -789,8 +792,15 @@ const BRIDGE_METHODS = {
     return { clip: serializeClip(clipLayout().find(l => l.clip === c)), timeline: serializeTimeline() };
   },
 
-  async update_clip({ id, in_sec, out_sec, speed, volume }) {
+  async update_clip({ id, in_sec, out_sec, speed, volume, transition, transition_sec }) {
+    const withTransition = transition !== undefined || transition_sec !== undefined;
+    if (withTransition) {
+      const cur = clipById(id);
+      const type = transition !== undefined ? transition : (cur && cur.transition && cur.transition.type) || 'fade';
+      setTransition(id, type === 'none' ? null : type, secToMs(transition_sec));
+    }
     const c = updateClip(id, { in: secToMs(in_sec), out: secToMs(out_sec), speed, volume });
+    if (withTransition) undoStack.pop(); // one undo step for the whole update
     return { clip: serializeClip(clipLayout().find(l => l.clip === c)), timeline: serializeTimeline() };
   },
 

@@ -184,41 +184,76 @@ async function exportOffline(job) {
   }
 }
 
-// Every output frame, clip by clip: each clip's frames are decoded from its
-// own file at their exact source times and drawn with the preview renderer
+// Every output frame: each clip's frames are decoded from its own file at their
+// exact source times and drawn with the preview renderer. During a transition
+// two clips are visible, so each clip gets its own decoding stream that is
+// pulled frame by frame in output order.
 async function renderVideoFrames(MB, videoTracks, videoSource, job) {
   const frameCount = Math.max(1, Math.round(programDurationMs() / 1000 * EXPORT_FPS));
-  // Group the output frames into runs that come from one clip
-  const runs = [];
+  // Which clip(s) each output frame shows, and the source times per clip
+  const plan = [];
+  const perClip = new Map(); // clip → { times: [], left: n }
+  const use = (f) => {
+    if (!perClip.has(f.clip)) perClip.set(f.clip, { times: [], left: 0 });
+    const e = perClip.get(f.clip);
+    e.times.push(f.srcMs / 1000);
+    e.left++;
+    return f;
+  };
   for (let n = 0; n < frameCount; n++) {
     const loc = locate(n * 1000 / EXPORT_FPS);
-    const last = runs[runs.length - 1];
-    if (last && last.clip === loc.clip) last.times.push(loc.srcMs / 1000);
-    else runs.push({ clip: loc.clip, first: n, times: [loc.srcMs / 1000] });
+    plan.push(loc.trans ? { loc, frames: [use(loc.trans.from), use(loc.trans.to)] } : { loc, frames: [use(loc)] });
   }
 
   const sinks = new Map();
-  let n = 0;
-  for (const r of runs) {
-    const id = r.clip.mediaId;
-    if (!sinks.has(id)) sinks.set(id, new MB.VideoSampleSink(videoTracks.get(id)));
-    let shown = null; // last real frame, reused if a timestamp precedes the first one
-    let i = 0;
-    try {
-      for await (const sample of sinks.get(id).samplesAtTimestamps(r.times)) {
-        if (job.cancelled) throw new ExportCancelled();
-        if (sample) {
-          if (shown) shown.close();
-          shown = sample;
-        }
-        if (shown) drawFrameAt({ mediaId: id, srcMs: r.times[i] * 1000, clip: r.clip }, { source: shown });
-        await videoSource.add(n / EXPORT_FPS, 1 / EXPORT_FPS);
-        n++;
-        i++;
-        if (n % 10 === 0) setExportProgress(n / frameCount * 0.98);
+  const streams = new Map(); // clip → { it, shown }
+  const nextSample = async (clip) => {
+    let st = streams.get(clip);
+    if (!st) {
+      const id = clip.mediaId;
+      if (!sinks.has(id)) sinks.set(id, new MB.VideoSampleSink(videoTracks.get(id)));
+      st = { it: sinks.get(id).samplesAtTimestamps(perClip.get(clip).times)[Symbol.asyncIterator](), shown: null };
+      streams.set(clip, st);
+    }
+    const { value, done } = await st.it.next();
+    if (!done && value) {
+      if (st.shown) st.shown.close();
+      st.shown = value;   // a null sample reuses the last real frame
+    }
+    const e = perClip.get(clip);
+    if (--e.left === 0) {
+      // Last frame of this clip: keep the sample until it has been drawn
+      st.finish = true;
+    }
+    return st.shown;
+  };
+  const finishStreams = async () => {
+    for (const [clip, st] of streams) {
+      if (!st.finish) continue;
+      if (st.shown) st.shown.close();
+      if (st.it.return) await st.it.return();
+      streams.delete(clip);
+    }
+  };
+
+  try {
+    for (let n = 0; n < frameCount; n++) {
+      if (job.cancelled) throw new ExportCancelled();
+      const { loc, frames } = plan[n];
+      const sources = [];
+      for (const f of frames) sources.push(await nextSample(f.clip));
+      if (sources.every(Boolean)) {
+        if (loc.trans) drawTransitionFrame(loc, { sources });
+        else drawFrameAt(loc, { source: sources[0] });
       }
-    } finally {
-      if (shown) shown.close();
+      await videoSource.add(n / EXPORT_FPS, 1 / EXPORT_FPS);
+      await finishStreams();
+      if (n % 10 === 0) setExportProgress(n / frameCount * 0.98);
+    }
+  } finally {
+    for (const st of streams.values()) {
+      if (st.shown) st.shown.close();
+      if (st.it.return) await st.it.return().catch(() => {});
     }
   }
 }
@@ -233,8 +268,13 @@ async function mixAudio(MB, audioTracks, job) {
   const out = Array.from({ length: EXPORT_CHANNELS }, () => new Float32Array(total));
   const fade = Math.round(sr * AUDIO_FADE_SEC);
 
-  for (const { clip: c, start } of clipLayout()) {
+  const lay = clipLayout();
+  for (const { clip: c, start, index } of lay) {
     if (job.cancelled) throw new ExportCancelled();
+    // Transitions cross-fade the sound: ramp in over the one into this clip,
+    // out over the one into the next
+    const rampIn = Math.max(fade, Math.round((lay[index].tr || 0) / 1000 * sr));
+    const rampOut = Math.max(fade, Math.round(((lay[index + 1] && lay[index + 1].tr) || 0) / 1000 * sr));
     const track = audioTracks.get(c.mediaId);
     if (!track || c.speed !== 1 || c.volume <= 0) continue;
     const sink = new MB.AudioBufferSink(track);
@@ -255,8 +295,8 @@ async function mixAudio(MB, audioTracks, job) {
         const i1 = Math.min(buffer.length - 1, i0 + 1);
         let g = c.volume;
         const fromStart = o - o0, toEnd = o1 - 1 - o;
-        if (fromStart < fade) g *= fromStart / fade;
-        if (toEnd < fade) g *= toEnd / fade;
+        if (fromStart < rampIn) g *= fromStart / rampIn;
+        if (toEnd < rampOut) g *= toEnd / rampOut;
         for (let ch = 0; ch < EXPORT_CHANNELS; ch++) {
           const d = data[Math.min(ch, chans - 1)];
           out[ch][o] += (d[i0] + (d[i1] - d[i0]) * k) * g;

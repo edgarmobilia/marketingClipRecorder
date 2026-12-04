@@ -412,6 +412,9 @@ TIMELINE, CLIPS AND MEDIA (shared with the human, who edits the same timeline by
   or "source" (default) to look at a file's own time.
 - import_media adds a video file to the bin (optionally straight onto the timeline); add_clip / split_clip /
   update_clip / move_clip / remove_clip edit the track. add_segment is the quick way to cut or speed up a source range.
+- Transitions (update_clip transition): use sparingly — a hard cut is right between most steps of a demo. Use a
+  short cross-fade (0.3–0.5 s) between scenes or files, dip-black for a change of topic / before the closing card,
+  slide/push for "next step" in social formats. One or two kinds per video, never a different one at every cut.
 - Audio track: music, voice-over and sound effects (add_audio_clip), in PROGRAM time, mixed with the clips' own
   sound. Keep a music bed low (volume 0.15–0.3) when there is speech, with 1–2 s fades.
 - The human may have arranged clips by hand: read get_timeline before restructuring and don't undo their choices
@@ -928,13 +931,18 @@ server.registerTool('add_clip', {
 
 server.registerTool('update_clip', {
   title: 'Update a clip',
-  description: `Trims (in_sec/out_sec), changes speed or volume of a clip by id. ${CLIP_HELP}`,
+  description: `Trims (in_sec/out_sec), changes speed, volume or the transition INTO a clip by id. ${CLIP_HELP} ` +
+    'transition: fade (cross-fade, default choice), dip-black, dip-white (flash), slide-left, slide-right, slide-up, ' +
+    'wipe, zoom, blur, or "none" for a hard cut. It overlaps the end of the previous clip by transition_sec ' +
+    '(0.1–3, default 0.5; capped at half of either clip), so the video gets that much shorter. Sound cross-fades too.',
   inputSchema: {
     id: z.string(),
     in_sec: z.number().min(0).optional(),
     out_sec: z.number().min(0).optional(),
     speed: z.number().min(0.1).max(16).optional(),
     volume: z.number().min(0).max(2).optional(),
+    transition: z.string().optional().describe('Transition type into this clip, or "none"'),
+    transition_sec: z.number().min(0.1).max(3).optional(),
   },
 }, (args) => run(async () => asText(await callEditor('update_clip', args))));
 

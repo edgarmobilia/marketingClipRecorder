@@ -11,7 +11,8 @@
 // the footage when clips are trimmed, split, reordered or sped up.
 //
 // media: { id, kind: 'video' | 'audio', name, mime, durationMs, width, height, hasAudio }
-// clip:  { id, mediaId, in, out, speed, volume }   // in/out: ms of source time
+// clip:  { id, mediaId, in, out, speed, volume, transition }   // in/out: ms of source time
+//        transition: { type, duration } into this clip from the previous one (null = cut)
 
 const MAIN_MEDIA = 'main';
 const MIN_CLIP_MS = 100;
@@ -260,18 +261,35 @@ function clipLen(c) {
   return (c.out - c.in) / c.speed;
 }
 
-function programDurationMs() {
-  return clips.reduce((acc, c) => acc + clipLen(c), 0);
+// Length of the transition INTO clip i (it overlaps the end of clip i-1):
+// at most half of either clip, so a clip is never covered by two transitions
+function transitionMs(i) {
+  const c = clips[i];
+  if (!i || !c || !c.transition || !c.transition.type || c.transition.type === 'none') return 0;
+  const room = Math.min(clipLen(clips[i - 1]), clipLen(c)) / 2;
+  return Math.max(0, Math.min(c.transition.duration || 0, room));
 }
 
-// [{ clip, index, start, end }] in program time
+// [{ clip, index, start, end, tr, alt }] in program time. tr: transition
+// into this clip (overlap with the previous one). alt: plays on the media's
+// second element, because the previous clip uses the same file during the overlap
 function clipLayout() {
-  let t = 0;
-  return clips.map((clip, index) => {
-    const start = t;
-    t += clipLen(clip);
-    return { clip, index, start, end: t };
+  let end = 0;
+  const out = [];
+  clips.forEach((clip, index) => {
+    const tr = transitionMs(index);
+    const start = end - tr;
+    end = start + clipLen(clip);
+    const prev = out[index - 1];
+    const alt = !!(tr > 0 && prev && prev.clip.mediaId === clip.mediaId && !prev.alt);
+    out.push({ clip, index, start, end, tr, alt });
   });
+  return out;
+}
+
+function programDurationMs() {
+  const lay = clipLayout();
+  return lay.length ? lay[lay.length - 1].end : 0;
 }
 
 function clipById(id) {
@@ -279,37 +297,44 @@ function clipById(id) {
 }
 
 function clipStartMs(clip) {
-  let t = 0;
-  for (const c of clips) {
-    if (c === clip) return t;
-    t += clipLen(c);
-  }
-  return t;
+  const l = clipLayout().find(x => x.clip === clip);
+  return l ? l.start : 0;
 }
 
-// Program time → { clip, index, start, srcMs, mediaId } (clamped to the sequence)
+// Where one layout entry is at program time pMs
+function frameOf(l, pMs) {
+  const c = l.clip;
+  const local = Math.min(Math.max(0, pMs - l.start), l.end - l.start);
+  // The last instant of a clip shows its final frame, not the next file's first
+  const srcMs = Math.min(c.out - 1, c.in + local * c.speed);
+  return { clip: c, index: l.index, start: l.start, srcMs, mediaId: c.mediaId, alt: l.alt };
+}
+
+// Program time → { clip, index, start, srcMs, mediaId, alt, trans? } (clamped
+// to the sequence). During a transition, trans = { from, to, k, type } and the
+// main fields describe the clip that dominates (from until halfway, then to).
 function locate(pMs) {
   if (!clips.length) return null;
-  let t = 0;
-  for (let i = 0; i < clips.length; i++) {
-    const c = clips[i], len = clipLen(c);
-    if (pMs < t + len || i === clips.length - 1) {
-      const local = Math.min(Math.max(0, pMs - t), len);
-      // The last instant of a clip shows its final frame, not the next file's first
-      const srcMs = Math.min(c.out - 1, c.in + local * c.speed);
-      return { clip: c, index: i, start: t, srcMs, mediaId: c.mediaId };
+  const lay = clipLayout();
+  for (let i = 0; i < lay.length; i++) {
+    const l = lay[i], n = lay[i + 1];
+    if (pMs < l.end || i === lay.length - 1) {
+      if (n && n.tr > 0 && pMs >= n.start) {
+        const from = frameOf(l, pMs), to = frameOf(n, pMs);
+        const k = Math.min(1, Math.max(0, (pMs - n.start) / n.tr));
+        return { ...(k < 0.5 ? from : to), trans: { from, to, k, type: n.clip.transition.type } };
+      }
+      return frameOf(l, pMs);
     }
-    t += len;
   }
   return null;
 }
 
 // Source time of a media → program time where it first plays (null if not on the timeline)
 function toProgramMs(mediaId, srcMs) {
-  let t = 0;
-  for (const c of clips) {
-    if (c.mediaId === mediaId && srcMs >= c.in && srcMs < c.out) return t + (srcMs - c.in) / c.speed;
-    t += clipLen(c);
+  for (const l of clipLayout()) {
+    const c = l.clip;
+    if (c.mediaId === mediaId && srcMs >= c.in && srcMs < c.out) return l.start + (srcMs - c.in) / c.speed;
   }
   return null;
 }
@@ -319,15 +344,13 @@ function toProgramMs(mediaId, srcMs) {
 function toProgramMsNear(mediaId, srcMs) {
   const exact = toProgramMs(mediaId, srcMs);
   if (exact !== null) return exact;
-  let best = null, bestD = Infinity, t = 0;
-  for (const c of clips) {
-    const len = clipLen(c);
-    if (c.mediaId === mediaId) {
-      const cand = srcMs < c.in ? [c.in, t] : [c.out, t + len];
-      const d = Math.abs(cand[0] - srcMs);
-      if (d < bestD) { bestD = d; best = cand[1]; }
-    }
-    t += len;
+  let best = null, bestD = Infinity;
+  for (const l of clipLayout()) {
+    const c = l.clip;
+    if (c.mediaId !== mediaId) continue;
+    const cand = srcMs < c.in ? [c.in, l.start] : [c.out, l.end];
+    const d = Math.abs(cand[0] - srcMs);
+    if (d < bestD) { bestD = d; best = cand[1]; }
   }
   return best ?? 0;
 }
@@ -367,6 +390,7 @@ function normalizeClip(c) {
   c.speed = Number.isFinite(sp) && sp > 0 ? Math.round(Math.min(SPEED_MAX, Math.max(SPEED_MIN, sp)) * 100) / 100 : 1;
   const vol = Number(c.volume);
   c.volume = Number.isFinite(vol) ? Math.round(Math.min(VOLUME_MAX, Math.max(0, vol)) * 100) / 100 : 1;
+  c.transition = normalizeTransition(c.transition);
   return c;
 }
 
@@ -440,7 +464,7 @@ function insertionIndexAt(pMs, split = false) {
 function splitClipNoHistory(c, localMs) {
   const at = Math.round(c.in + localMs * c.speed);
   if (at - c.in < MIN_CLIP_MS || c.out - at < MIN_CLIP_MS) throw new Error('Too close to the edge of the clip to split there');
-  const right = { ...c, id: `v${nextClipId++}`, in: at };
+  const right = { ...c, id: `v${nextClipId++}`, in: at, transition: null };
   c.out = at;
   clips.splice(clips.indexOf(c) + 1, 0, right);
   return right;
@@ -498,7 +522,7 @@ function duplicateClip(id) {
   const i = clips.findIndex(c => c.id === id);
   if (i < 0) throw new Error(`No clip with id "${id}"`);
   pushHistory();
-  const copy = { ...clips[i], id: `v${nextClipId++}` };
+  const copy = { ...clips[i], id: `v${nextClipId++}`, transition: clips[i].transition && { ...clips[i].transition } };
   clips.splice(i + 1, 0, copy);
   selectedClipId = copy.id;
   projectChanged();
@@ -521,7 +545,7 @@ function applySourceRange(mediaId, start, end, speed, { history = true } = {}) {
   for (const edge of [start, end]) {
     for (const c of [...clips]) {
       if (c.mediaId === mediaId && edge - c.in >= 1 && c.out - edge >= 1) {
-        const right = { ...c, id: `v${nextClipId++}`, in: edge };
+        const right = { ...c, id: `v${nextClipId++}`, in: edge, transition: null };
         c.out = edge;
         clips.splice(clips.indexOf(c) + 1, 0, right);
         pieces.add(c.id).add(right.id);
@@ -545,7 +569,7 @@ function applySourceRange(mediaId, start, end, speed, { history = true } = {}) {
 function mergeAdjacentClips(pieces) {
   for (let i = clips.length - 1; i > 0; i--) {
     const a = clips[i - 1], b = clips[i];
-    if (pieces.has(a.id) && pieces.has(b.id) && a.mediaId === b.mediaId && a.out === b.in && a.speed === b.speed && a.volume === b.volume) {
+    if (pieces.has(a.id) && pieces.has(b.id) && !b.transition && a.mediaId === b.mediaId && a.out === b.in && a.speed === b.speed && a.volume === b.volume) {
       a.out = b.out;
       if (selectedClipId === b.id) selectedClipId = a.id;
       clips.splice(i, 1);
@@ -562,39 +586,76 @@ function playheadAnchor() {
 
 // --- Audio routing (preview + real-time export fallback) ---
 // Each media element goes through its own gain node, so clip volume can go
-// above 100 % and the real-time export can capture every clip's sound
+// above 100 %, two clips can cross-fade, and the real-time export can capture
+// every clip's sound
 
-const mediaGains = new Map();
+const elGains = new Map(); // element → GainNode
 
-function mediaGain(id) {
-  if (mediaGains.has(id)) return mediaGains.get(id);
-  const el = mediaEl(id);
-  if (!el) return null;
+function elementGain(el) {
+  if (elGains.has(el)) return elGains.get(el);
   ensureAudioCapture();
-  const node = id === MAIN_MEDIA ? mainGainNode : audioCtx.createMediaElementSource(el);
-  let gain = node;
-  if (id !== MAIN_MEDIA) {
+  let gain;
+  if (el === sourceVideo) {
+    gain = mainGainNode;
+  } else {
     gain = audioCtx.createGain();
-    node.connect(gain);
+    audioCtx.createMediaElementSource(el).connect(gain);
     gain.connect(audioCtx.destination);
     gain.connect(audioExportDestination);
   }
-  mediaGains.set(id, gain);
+  elGains.set(el, gain);
   return gain;
+}
+
+// Kept for callers that think in media: the main element's gain
+function mediaGain(id) {
+  const el = mediaEl(id);
+  return el ? elementGain(el) : null;
+}
+
+// Second element per media: plays a clip whose neighbour uses the same file
+// during a transition (one element cannot show two times at once)
+const shadowEls = new Map();
+
+function shadowEl(id) {
+  if (shadowEls.has(id)) return shadowEls.get(id);
+  const blob = mediaBlobs.get(id) || (id === MAIN_MEDIA ? videoBlob : null);
+  if (!blob) return mediaEl(id);
+  const el = document.createElement('video');
+  el.preload = 'auto';
+  el.playsInline = true;
+  el.src = URL.createObjectURL(blob);
+  el.style.display = 'none';
+  document.body.appendChild(el);
+  shadowEls.set(id, el);
+  return el;
+}
+
+function frameEl(f) {
+  return f.alt ? shadowEl(f.mediaId) : mediaEl(f.mediaId);
+}
+
+function allMediaEls() {
+  return [sourceVideo, ...mediaEls.values(), ...shadowEls.values()];
 }
 
 // Speed-ups and slow motion are silent (as in the export): pitch-shifted
 // demo audio sounds broken, and the export has no time-stretching yet
-function applyClipAudio(c) {
-  const el = mediaEl(c.mediaId);
-  if (!el) return;
-  const g = mediaGain(c.mediaId);
-  const v = c.speed === 1 ? c.volume : 0;
+function setElVolume(el, c, k = 1) {
+  const v = (c.speed === 1 ? c.volume : 0) * k;
+  const g = elementGain(el);
   if (g) g.gain.value = v;
   else el.volume = Math.min(1, v);
 }
 
+function applyClipAudio(c) {
+  const l = clipLayout().find(x => x.clip === c);
+  if (l) setElVolume(frameEl(frameOf(l, l.start)), c);
+}
+
 // --- Player ---
+// The clip in `playingClip` drives the clock. During a transition the next
+// clip's element plays alongside it; at the end of the clip it takes over.
 
 let playingClip = null;
 
@@ -602,47 +663,46 @@ function isSequencePlaying() {
   return !!playingClip;
 }
 
-function startClipPlayback(c, srcMs) {
-  const el = mediaEl(c.mediaId);
-  for (const [id, other] of [[MAIN_MEDIA, sourceVideo], ...mediaEls]) {
-    if (other !== el && !other.paused) other.pause();
-  }
-  playingClip = c;
+function startEl(el, c, srcMs, k = 1) {
   if (Math.abs(el.currentTime * 1000 - srcMs) > 40) el.currentTime = srcMs / 1000;
   el.playbackRate = Math.min(16, Math.max(0.0625, c.speed));
-  applyClipAudio(c);
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-  const p = el.play();
-  if (p && p.catch) p.catch(() => {});
+  setElVolume(el, c, k);
+  if (el.paused) {
+    const p = el.play();
+    if (p && p.catch) p.catch(() => {});
+  }
 }
 
 function playSequence() {
   if (!clips.length) return;
   if (playheadMs >= programDurationMs() - 30) playheadMs = 0;
   const loc = locate(playheadMs);
-  startClipPlayback(loc.clip, loc.srcMs);
+  const driver = loc.trans ? loc.trans.from : loc;
+  for (const el of allMediaEls()) if (!el.paused) el.pause();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  playingClip = driver.clip;
+  startEl(frameEl(driver), driver.clip, driver.srcMs);
 }
 
 function pauseSequence() {
-  if (playingClip) {
-    const el = mediaEl(playingClip.mediaId);
-    if (el && !el.paused) el.pause();
-  }
+  for (const el of allMediaEls()) if (!el.paused) el.pause();
   playingClip = null;
 }
 
 // Called every animation frame while playing: advances the playhead from the
-// playing element's clock and hands over to the next clip at the boundary.
+// driving element's clock, runs transitions and hands over at clip ends.
 // Returns false when the sequence reached its end.
 function tickSequence() {
   const c = playingClip;
   if (!c) return false;
-  const el = mediaEl(c.mediaId);
+  const lay = clipLayout();
+  const l = lay.find(x => x.clip === c);
+  if (!l) { pauseSequence(); return false; }
+  const el = frameEl(frameOf(l, l.start));
   const src = el.currentTime * 1000;
-  const start = clipStartMs(c);
-  if (!clips.includes(c)) { pauseSequence(); return false; }
-  const i = clips.indexOf(c);
-  const next = clips[i + 1];
+  const next = lay[l.index + 1];
+  playheadMs = l.start + Math.max(0, src - c.in) / c.speed;
+
   if (src >= c.out - 8 || el.ended) {
     if (!next) {
       pauseSequence();
@@ -650,32 +710,49 @@ function tickSequence() {
       el.currentTime = Math.max(0, (c.out - 1) / 1000);
       return false;
     }
-    playheadMs = start + clipLen(c);
-    startClipPlayback(next, next.in);
+    playheadMs = l.end;
+    const nf = frameOf(next, playheadMs);
+    const nel = frameEl(nf);
+    if (nel !== el) el.pause();
+    playingClip = next.clip;
+    startEl(nel, next.clip, nf.srcMs);
     return true;
   }
-  playheadMs = start + Math.max(0, src - c.in) / c.speed;
-  // Warm up the next clip's file so the hand-over doesn't stall
-  if (next && next.mediaId !== c.mediaId && (c.out - src) / c.speed < 600) {
-    const nel = mediaEl(next.mediaId);
-    if (nel && nel.paused && Math.abs(nel.currentTime * 1000 - next.in) > 40 && !nel.seeking) nel.currentTime = next.in / 1000;
+
+  if (next && next.tr > 0 && playheadMs >= next.start) {
+    // Transition: both clips play, their sound cross-fades
+    const k = Math.min(1, (playheadMs - next.start) / next.tr);
+    const nf = frameOf(next, playheadMs);
+    startEl(frameEl(nf), next.clip, nf.srcMs, k);
+    setElVolume(el, c, 1 - k);
+  } else if (next && (l.end - playheadMs) < 600) {
+    // Warm up the next clip's file so the hand-over doesn't stall
+    const nel = frameEl(frameOf(next, next.start));
+    if (nel !== el && nel.paused && Math.abs(nel.currentTime * 1000 - next.clip.in) > 40 && !nel.seeking) {
+      nel.currentTime = next.clip.in / 1000;
+    }
   }
   return true;
 }
 
-// Positions the right element for program time pMs; resolves once its frame is ready
+function seekEl(el, t) {
+  if (Math.abs(el.currentTime - t) < 0.001 && el.readyState >= 2 && !el.seeking) return Promise.resolve();
+  return new Promise(resolve => {
+    el.addEventListener('seeked', () => resolve(), { once: true });
+    el.currentTime = t;
+  });
+}
+
+// Positions the right element(s) for program time pMs; resolves once ready
 function cueSequence(pMs) {
   playheadMs = Math.max(0, Math.min(programDurationMs(), pMs));
   const loc = locate(playheadMs);
   if (!loc) return Promise.resolve(null);
-  const el = mediaEl(loc.mediaId);
-  if (!el) return Promise.resolve(loc);
-  const t = loc.srcMs / 1000;
-  if (Math.abs(el.currentTime - t) < 0.001 && el.readyState >= 2 && !el.seeking) return Promise.resolve(loc);
-  return new Promise(resolve => {
-    el.addEventListener('seeked', () => resolve(loc), { once: true });
-    el.currentTime = t;
-  });
+  const frames = loc.trans ? [loc.trans.from, loc.trans.to] : [loc];
+  return Promise.all(frames.map(f => {
+    const el = frameEl(f);
+    return el ? seekEl(el, f.srcMs / 1000) : null;
+  })).then(() => loc);
 }
 
 // --- Persistence helpers ---

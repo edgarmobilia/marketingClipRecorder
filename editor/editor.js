@@ -571,7 +571,8 @@ function onFrameMedia(o) {
 function renderFrame(pSec, opts = {}) {
   const loc = locate(pSec * 1000);
   if (!loc) return;
-  drawFrameAt(loc, opts);
+  if (loc.trans) drawTransitionFrame(loc, opts);
+  else drawFrameAt(loc, opts);
 }
 
 // at: { mediaId, srcMs, clip? } — one moment of one media file.
@@ -584,7 +585,7 @@ function drawFrameAt(at, { raw = false, source = null, guides = false } = {}) {
   frameMediaId = at.mediaId || MAIN_MEDIA;
   frameMedia = frameMediaId === MAIN_MEDIA ? null : mediaById(frameMediaId);
   frameClip = at.clip || null;
-  if (!source) source = mediaEl(frameMediaId) || sourceVideo;
+  if (!source) source = (at.clip ? frameEl(at) : mediaEl(frameMediaId)) || sourceVideo;
   const timeSec = at.srcMs / 1000;
   const isMain = !frameMedia;
 
@@ -661,8 +662,8 @@ function rerender() {
   if (isSequencePlaying()) return;
   const loc = locate(playheadMs);
   if (!loc) return;
-  const el = mediaEl(loc.mediaId);
-  if (el && el.readyState >= 2) drawFrameAt(loc, { guides: true });
+  const frames = loc.trans ? [loc.trans.from, loc.trans.to] : [loc];
+  if (frames.every(f => { const el = frameEl(f); return el && el.readyState >= 2; })) renderFrame(playheadMs / 1000, { guides: true });
 }
 
 // --- Video playback loop ---

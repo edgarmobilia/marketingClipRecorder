@@ -198,6 +198,16 @@ function renderClipPanel() {
           <button class="chip clip-mute ${c.volume === 0 ? 'active' : ''}" title="Mute this clip">${c.volume === 0 ? '🔇' : '🔊'}</button>
         </div>
         ${c.speed !== 1 ? '<div class="text-hint">Sped-up and slowed-down clips play without sound.</div>' : ''}
+        ${index > 0 ? `
+        <div class="field-label">Transition from the previous clip</div>
+        <div class="chips">
+          <button class="chip clip-trans ${!c.transition ? 'active' : ''}" data-v="none">Cut</button>
+          ${Object.entries(TRANSITIONS).map(([k, fx]) =>
+            `<button class="chip clip-trans ${c.transition && c.transition.type === k ? 'active' : ''}" data-v="${k}" title="${escapeHtml(fx.desc)}">${fx.icon} ${fx.label}</button>`).join('')}
+        </div>
+        ${c.transition ? `
+        <div class="field-label">Length <span class="clip-trans-val">${(c.transition.duration / 1000).toFixed(1)} s</span></div>
+        <input type="range" class="clip-trans-dur" min="100" max="2000" step="100" value="${c.transition.duration}" aria-label="Transition length">` : ''}` : ''}
         <div class="text-row">
           <label>From</label><input type="number" class="clip-in" step="0.1" min="0" value="${(c.in / 1000).toFixed(2)}">
           <label>to</label><input type="number" class="clip-out" step="0.1" min="0" value="${(c.out / 1000).toFixed(2)}">
@@ -224,6 +234,18 @@ function renderClipPanel() {
       vol.addEventListener('change', () => projectChanged());
       item.querySelector('.clip-mute').addEventListener('click', () =>
         guard(() => updateClip(c.id, { volume: c.volume === 0 ? 1 : 0 })));
+      item.querySelectorAll('.clip-trans').forEach(b => b.addEventListener('click', () =>
+        guard(() => setTransition(c.id, b.dataset.v === 'none' ? null : b.dataset.v))));
+      const td = item.querySelector('.clip-trans-dur');
+      if (td) {
+        td.addEventListener('pointerdown', pushHistory);
+        td.addEventListener('input', () => {
+          c.transition = normalizeTransition({ ...c.transition, duration: Number(td.value) });
+          item.querySelector('.clip-trans-val').textContent = (c.transition.duration / 1000).toFixed(1) + ' s';
+          renderTimeline();
+        });
+        td.addEventListener('change', () => projectChanged());
+      }
       item.querySelector('.clip-in').addEventListener('change', e => guard(() => updateClip(c.id, { in: parseFloat(e.target.value) * 1000 })));
       item.querySelector('.clip-out').addEventListener('change', e => guard(() => updateClip(c.id, { out: parseFloat(e.target.value) * 1000 })));
       item.querySelector('.clip-dup').addEventListener('click', () => guard(() => duplicateClip(c.id)));
