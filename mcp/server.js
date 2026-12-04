@@ -412,6 +412,8 @@ TIMELINE, CLIPS AND MEDIA (shared with the human, who edits the same timeline by
   or "source" (default) to look at a file's own time.
 - import_media adds a video file to the bin (optionally straight onto the timeline); add_clip / split_clip /
   update_clip / move_clip / remove_clip edit the track. add_segment is the quick way to cut or speed up a source range.
+- Audio track: music, voice-over and sound effects (add_audio_clip), in PROGRAM time, mixed with the clips' own
+  sound. Keep a music bed low (volume 0.15–0.3) when there is speech, with 1–2 s fades.
 - The human may have arranged clips by hand: read get_timeline before restructuring and don't undo their choices
   without saying so.
 
@@ -675,7 +677,7 @@ server.registerTool('apply_edits', {
   description:
     'Runs several editor operations in order as ONE undo step. ops: [{ method, params }] where method is any ' +
     'editing tool name (update_events, set_camera, add_text, update_text, update_texts, remove_text, add_segment, ' +
-    'add_clip, update_clip, split_clip, move_clip, remove_clip, ' +
+    'add_clip, update_clip, split_clip, move_clip, remove_clip, add_audio_clip, update_audio_clip, remove_audio_clip, ' +
     'add_shot, update_shot, remove_shot, add_image, update_image, remove_image, ' +
     'set_cursor, set_subtitles, ' +
     'update_subtitles, set_subtitle_style) and params its arguments. ' +
@@ -1150,6 +1152,8 @@ server.registerTool('set_subtitle_style', {
 // --- Open a video file ---
 
 const VIDEO_MIME = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska' };
+const AUDIO_MIME = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg', '.flac': 'audio/flac' };
 const OPEN_VIDEO_MAX_MB = 400;
 
 server.registerTool('open_video', {
@@ -1171,10 +1175,12 @@ server.registerTool('open_video', {
 }));
 
 server.registerTool('import_media', {
-  title: 'Import a video into the media bin',
+  title: 'Import a video or sound into the media bin',
   description:
-    'Adds a video file from this computer to the project\'s media bin (the current edit is kept), optionally ' +
-    `straight onto the timeline (at the end, or at at_sec program time). Returns its media id. Max ${OPEN_VIDEO_MAX_MB} MB.`,
+    'Adds a video or a sound file (music, voice-over, sound effect: mp3, wav, m4a, ogg, flac) from this computer to ' +
+    'the project\'s media bin (the current edit is kept), optionally straight onto the timeline: a video as a clip ' +
+    '(at the end, or at at_sec program time), a sound on the audio track at at_sec (default 0). Returns its media id. ' +
+    `Max ${OPEN_VIDEO_MAX_MB} MB.`,
   inputSchema: {
     path: z.string().describe('Absolute path of the video file'),
     add_to_timeline: z.boolean().optional(),
@@ -1182,8 +1188,9 @@ server.registerTool('import_media', {
   },
 }, (args) => run(async () => {
   const file = path.resolve(args.path);
-  const mime = VIDEO_MIME[path.extname(file).toLowerCase()];
-  if (!mime) throw new Error(`Unsupported file type "${path.extname(file)}"; use ${Object.keys(VIDEO_MIME).join(', ')}`);
+  const ext = path.extname(file).toLowerCase();
+  const mime = VIDEO_MIME[ext] || AUDIO_MIME[ext];
+  if (!mime) throw new Error(`Unsupported file type "${ext}"; use ${[...Object.keys(VIDEO_MIME), ...Object.keys(AUDIO_MIME)].join(', ')}`);
   const { size } = await fs.stat(file);
   if (size > OPEN_VIDEO_MAX_MB * 1e6) throw new Error(`The file is ${Math.round(size / 1e6)} MB; the limit is ${OPEN_VIDEO_MAX_MB} MB.`);
   const data = (await fs.readFile(file)).toString('base64');
@@ -1191,6 +1198,39 @@ server.registerTool('import_media', {
     data, mime, name: path.basename(file), add_to_timeline: args.add_to_timeline, at_sec: args.at_sec,
   }));
 }));
+
+const AUDIO_CLIP_HELP =
+  'Sounds on the audio track are in PROGRAM time (the final video): start_sec is where it begins in the final ' +
+  'video and does not move when video clips are edited. in_sec/out_sec pick the part of the file. volume 0–2; ' +
+  'fades in seconds. Overlapping sounds are mixed. Music bed: start 0, volume 0.15–0.3 under speech, fades 1–2 s. ' +
+  'Sound effects: short, at the moment of the action (a click, a transition).';
+
+const audioClipFields = {
+  start_sec: z.number().min(0).optional(),
+  in_sec: z.number().min(0).optional(),
+  out_sec: z.number().min(0).optional(),
+  volume: z.number().min(0).max(2).optional(),
+  fade_in_sec: z.number().min(0).max(30).optional(),
+  fade_out_sec: z.number().min(0).max(30).optional(),
+};
+
+server.registerTool('add_audio_clip', {
+  title: 'Add music / a sound',
+  description: `Puts a sound from the media bin (or the sound of a video) on the audio track. Undoable. ${AUDIO_CLIP_HELP}`,
+  inputSchema: { media_id: z.string(), ...audioClipFields },
+}, (args) => run(async () => asText(await callEditor('add_audio_clip', args))));
+
+server.registerTool('update_audio_clip', {
+  title: 'Update a sound',
+  description: `Moves, trims, changes the volume or fades of a sound by id. ${AUDIO_CLIP_HELP}`,
+  inputSchema: { id: z.string(), ...audioClipFields },
+}, (args) => run(async () => asText(await callEditor('update_audio_clip', args))));
+
+server.registerTool('remove_audio_clip', {
+  title: 'Remove a sound',
+  description: 'Deletes a sound from the audio track. Undoable.',
+  inputSchema: { id: z.string() },
+}, (args) => run(async () => asText(await callEditor('remove_audio_clip', args))));
 
 server.registerTool('remove_media', {
   title: 'Remove a video from the media bin',

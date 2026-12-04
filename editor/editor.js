@@ -670,6 +670,7 @@ function startPlaybackLoop() {
   stopPlaybackLoop();
   function loop() {
     const going = tickSequence();
+    syncAudioClips(going);
     renderFrame(playheadMs / 1000, { guides: true });
     updateTimeDisplay(playheadMs / 1000);
     updateTimelineProgress(playheadMs / 1000);
@@ -835,6 +836,7 @@ function projectChanged() {
   renderTextList();
   renderImageList();
   renderClipPanel();
+  renderAudioPanel();
   renderMediaPanel();
   renderCursorPanel();
   renderSubtitlePanel();
@@ -1080,6 +1082,7 @@ function renderClickMarkers() {
 // --- Seek (program time: the time in the final video) ---
 function seekTo(pSec) {
   if (isSequencePlaying()) pauseSequence();
+  syncAudioClips(false);
   stopPlaybackLoop();
   isPlaying = false;
   playPauseBtn.textContent = '▶';
@@ -1104,6 +1107,7 @@ function togglePlay() {
     startPlaybackLoop();
   } else {
     pauseSequence();
+    syncAudioClips(false);
     isPlaying = false;
     playPauseBtn.textContent = '▶';
     stopPlaybackLoop();
@@ -1271,7 +1275,7 @@ async function openVideoFile(blob, name = '', reloadDelayMs = 0) {
 }
 
 function hasEdits() {
-  return overlays.length || images.length || clips.length > 1 || mediaList.length > 1 || shots.length || subtitles.length || undoStack.length;
+  return overlays.length || images.length || audioClips.length || clips.length > 1 || mediaList.length > 1 || shots.length || subtitles.length || undoStack.length;
 }
 
 async function pickAndOpen(file) {
@@ -1312,7 +1316,7 @@ document.addEventListener('drop', (e) => {
     addImageFromFile(img);
     return;
   }
-  const videos = files.filter(isVideoFile);
+  const videos = files.filter(editorReady ? isMediaFile : isVideoFile);
   if (!videos.length) return;
   e.preventDefault();
   // With a clip loaded, dropped videos go to the media bin (or onto the

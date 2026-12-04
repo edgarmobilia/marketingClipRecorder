@@ -16,6 +16,7 @@ const TL_MIN_PX_PER_SEC = 4;
 const TL_MAX_PX_PER_SEC = 600;
 const LANE_H = 22;
 const VIDEO_TRACK_H = 58;
+const AUDIO_LANE_H = 40;
 
 const tlScroll = document.getElementById('tlScroll');
 const tlContent = document.getElementById('timeline');
@@ -29,7 +30,7 @@ const tlDropMarker = document.getElementById('tlDropMarker');
 let pxPerSec = 60;
 let tlFitMode = true;       // zoom follows the window until the user zooms
 let tlSnap = true;
-let tlFocus = 'clip';       // what Delete / the toolbar act on: 'clip' | 'text' | 'image' | 'sub' | 'zoom' | 'shot'
+let tlFocus = 'clip';       // what Delete / the toolbar act on: 'clip' | 'audio' | 'text' | 'image' | 'sub' | 'zoom' | 'shot'
 let selectedShotId = null;
 let tlRenderQueued = false;
 let tlDragging = null;      // active drag; renders during it skip the expensive parts
@@ -48,6 +49,8 @@ const TRACKS = [
   { key: 'camera', label: 'Camera', icon: '🎥', tip: 'Zooms on clicks and director shots — open the Zooms tab',
     add: () => switchTab('events') },
   { key: 'video', label: 'Video', icon: '🎞', tip: 'Import videos into the media bin',
+    add: () => { switchTab('media'); document.getElementById('mediaInput').click(); } },
+  { key: 'audio', label: 'Audio', icon: '🎵', tip: 'Import music or sound effects',
     add: () => { switchTab('media'); document.getElementById('mediaInput').click(); } },
 ];
 
@@ -110,6 +113,12 @@ function trackItems(key) {
     push('image', im, im.start, im.end, (a && a.name) || 'Image', { active: im.id === selectedImageId });
   }
   if (key === 'sub') for (const c of subtitles) push('sub', c, c.start, c.end, c.text, { active: c.id === selectedSubtitleId });
+  if (key === 'audio') {
+    for (const a of audioClips) {
+      out.push({ kind: 'audio', obj: a, ps: a.start, pe: a.start + audioClipLen(a), clip: null,
+        label: mediaName(a.mediaId), active: a.id === selectedAudioClipId });
+    }
+  }
   if (key === 'camera') {
     for (const sh of shots) {
       push('shot', sh, sh.start, sh.end, `🎥 ${sh.scale === 1 ? 'Wide' : sh.scale.toFixed(1) + '×'}`, { active: sh.id === selectedShotId });
@@ -152,12 +161,15 @@ function drawTimeline() {
     } else {
       const items = trackItems(t.key);
       const lanes = laneLayout(items);
-      h = lanes * LANE_H + 4;
-      for (const it of items) row.appendChild(itemBar(it, lanes));
+      const laneH = t.key === 'audio' ? AUDIO_LANE_H : LANE_H;
+      h = lanes * laneH + 4;
+      for (const it of items) row.appendChild(itemBar(it, lanes, laneH));
       if (!items.length) {
         const hint = document.createElement('div');
         hint.className = 'tl-empty';
-        hint.textContent = t.key === 'camera' ? 'No zooms or shots' : `No ${t.label.toLowerCase()} — press + to add one at the playhead`;
+        hint.textContent = t.key === 'camera' ? 'No zooms or shots'
+          : t.key === 'audio' ? 'No music or sounds — import them in Media and drop them here'
+          : `No ${t.label.toLowerCase()} — press + to add one at the playhead`;
         row.appendChild(hint);
       }
     }
@@ -256,13 +268,13 @@ function drawVideoTrack(row) {
   }
 }
 
-function itemBar(it, lanes) {
+function itemBar(it, lanes, laneH = LANE_H) {
   const bar = document.createElement('div');
   bar.className = `tl-item tl-item-${it.kind}` + (it.active ? ' active' : '') + (it.disabled ? ' disabled' : '');
   bar.style.left = msToX(it.ps) + 'px';
   bar.style.width = Math.max(6, msToX(it.pe - it.ps)) + 'px';
-  bar.style.top = (2 + it.lane * LANE_H) + 'px';
-  bar.style.height = (LANE_H - 3) + 'px';
+  bar.style.top = (2 + it.lane * laneH) + 'px';
+  bar.style.height = (laneH - 3) + 'px';
   bar.title = it.label + (it.kind === 'zoom' ? '\nDrag to shift the zoom · edges: zoom-in / zoom-out time · double-click: on/off' : '\nDrag to move · drag an edge to change its length');
   bar.innerHTML = `<span class="tl-item-label">${escapeHtml(it.label)}</span><i class="tl-edge l"></i><i class="tl-edge r"></i>`;
   if (it.kind === 'zoom' && it.at !== null) {
@@ -271,6 +283,20 @@ function itemBar(it, lanes) {
     dot.style.left = (msToX(it.at - it.ps)) + 'px';
     dot.title = 'The click — drag to move it';
     bar.appendChild(dot);
+  }
+  if (it.kind === 'audio') {
+    const a = it.obj;
+    if (!mediaPeaks.has(a.mediaId)) buildPeaks(a.mediaId);
+    const cv = document.createElement('canvas');
+    cv.className = 'tl-wave';
+    drawWaveform(cv, a, msToX(it.pe - it.ps), laneH - 5);
+    bar.prepend(cv);
+    bar.title = `${it.label} · ${fmtTime(a.in / 1000)}–${fmtTime(a.out / 1000)} of the file · vol ${Math.round(a.volume * 100)}%` +
+      '\nDrag to move · edges: trim · top corners: fade in / out · right-click for options';
+    bar.insertAdjacentHTML('beforeend',
+      `<b class="tl-fade l" style="left:${msToX(a.fadeIn)}px" title="Drag to fade in"></b>` +
+      `<b class="tl-fade r" style="right:${msToX(a.fadeOut)}px" title="Drag to fade out"></b>`);
+    bar.addEventListener('contextmenu', e => openAudioMenu(e, a));
   }
   bar.addEventListener('pointerdown', e => startItemDrag(e, it));
   if (it.kind === 'zoom') {
@@ -359,6 +385,7 @@ function selectItem(it) {
   else if (it.kind === 'sub') { selectedSubtitleId = it.obj.id; switchTab('subtitles'); renderSubtitlePanel(); }
   else if (it.kind === 'shot') { selectedShotId = it.obj.id; }
   else if (it.kind === 'zoom') { selectedClickIdx = it.index; switchTab('events'); renderClickList(); }
+  else if (it.kind === 'audio') { selectedAudioClipId = it.obj.id; switchTab('cuts'); renderAudioPanel(); syncClipTools(); }
   tlFocus = it.kind;
   renderTimeline();
 }
@@ -367,15 +394,18 @@ function startItemDrag(e, it) {
   if (e.button !== 0) return;
   e.stopPropagation();
   e.preventDefault();
-  const mode = e.target.classList.contains('l') ? 'start'
-    : e.target.classList.contains('r') ? 'end'
-    : e.target.classList.contains('tl-zoom-dot') ? 'click' : 'move';
+  const cl = e.target.classList;
+  const mode = cl.contains('tl-fade') ? (cl.contains('l') ? 'fadein' : 'fadeout')
+    : cl.contains('l') ? 'start'
+    : cl.contains('r') ? 'end'
+    : cl.contains('tl-zoom-dot') ? 'click' : 'move';
   selectItem(it);
   pushHistory();
   const o = it.obj;
   const speed = it.clip ? it.clip.speed : 1;
   const orig = it.kind === 'zoom'
     ? { t: o.t, zoomOffset: o.zoomOffset || 0, zoomInDuration: o.zoomInDuration, zoomOutDuration: o.zoomOutDuration }
+    : it.kind === 'audio' ? { ...o }
     : { start: o.start, end: o.end, mediaId: itemMedia(o) };
   const startX = e.clientX;
   const targets = snapTargets(o);
@@ -388,6 +418,36 @@ function startItemDrag(e, it) {
     if (!moved && Math.abs(ev.clientX - startX) < 3) return;
     moved = true;
     let previewAt = null; // { mediaId, srcMs }
+    if (it.kind === 'audio') {
+      // Sounds live in program time: the bar maps 1:1 to the final video
+      const dur = mediaDurationMs(o.mediaId);
+      if (mode === 'move') {
+        let ps = Math.max(0, it.ps + dxMs);
+        const a = snapMs(ps, targets), b = snapMs(ps + (it.pe - it.ps), targets);
+        if (a.snapped !== null) ps = a.ms;
+        else if (b.snapped !== null) ps = b.ms - (it.pe - it.ps);
+        showSnap(a.snapped ?? b.snapped);
+        o.start = Math.round(Math.max(0, ps));
+      } else if (mode === 'start') {
+        const s = snapMs(it.ps + dxMs, targets);
+        showSnap(s.snapped);
+        const d = Math.round(Math.max(-orig.in, Math.min(orig.out - orig.in - MIN_AUDIO_MS, Math.max(-orig.start, s.ms - it.ps))));
+        o.in = orig.in + d;
+        o.start = orig.start + d;
+      } else if (mode === 'end') {
+        const s = snapMs(it.pe + dxMs, targets);
+        showSnap(s.snapped);
+        o.out = Math.round(Math.min(dur, Math.max(orig.in + MIN_AUDIO_MS, orig.out + (s.ms - it.pe))));
+      } else if (mode === 'fadein') {
+        o.fadeIn = Math.round(Math.max(0, orig.fadeIn + dxMs));
+      } else {
+        o.fadeOut = Math.round(Math.max(0, orig.fadeOut - dxMs));
+      }
+      normalizeAudioClip(o);
+      drawTimeline();
+      if (!isSequencePlaying() && (mode === 'move' || mode === 'start')) seekTo(o.start / 1000);
+      return;
+    }
     if (it.kind === 'zoom') {
       const d = Math.round(dxMs * speed);
       if (mode === 'move') o.zoomOffset = orig.zoomOffset + d;
@@ -434,13 +494,15 @@ function startItemDrag(e, it) {
     if (!moved) {
       undoStack.pop();
       // A plain click: put the playhead on it
-      seekTo((it.kind === 'zoom' && it.at !== null ? it.at : it.ps + Math.min(400, (it.pe - it.ps) / 2)) / 1000);
+      const clickAt = it.kind === 'audio' ? pointerMs(e) : it.kind === 'zoom' && it.at !== null ? it.at : it.ps + Math.min(400, (it.pe - it.ps) / 2);
+      seekTo(Math.min(programDurationMs(), clickAt) / 1000);
       renderTimeline();
       return;
     }
     if (it.kind === 'sub') sortSubtitles();
     if (it.kind === 'shot') shots.sort((a, b) => a.start - b.start);
     projectChanged();
+    if (it.kind === 'audio') renderAudioPanel();
   };
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
@@ -457,6 +519,7 @@ function startClipDrag(e, c) {
   tlFocus = 'clip';
   renderClipPanel();
   syncClipTools();
+  renderTimeline();
   const startX = e.clientX;
   const downMs = pointerMs(e);
   const orig = { in: c.in, out: c.out };
@@ -568,6 +631,10 @@ function openClipMenu(e, c) {
     ['⚙ Open in the Clips tab', () => switchTab('cuts')],
     ['🗑 Delete (Del)', () => removeClip(c.id)],
   ];
+  showMenu(e, items);
+}
+
+function showMenu(e, items) {
   clipMenu.innerHTML = '';
   for (const it of items) {
     if (!it) { clipMenu.appendChild(document.createElement('hr')); continue; }
@@ -586,6 +653,29 @@ function openClipMenu(e, c) {
   clipMenu.querySelector('button').focus();
 }
 
+function openAudioMenu(e, a) {
+  e.preventDefault();
+  e.stopPropagation();
+  selectedAudioClipId = a.id;
+  tlFocus = 'audio';
+  const atMs = pointerMs(e);
+  renderTimeline();
+  renderAudioPanel();
+  showMenu(e, [
+    ['✂ Split here', () => splitAudioClipAt(a.id, atMs)],
+    ['⧉ Duplicate', () => duplicateAudioClip(a.id)],
+    [a.volume === 0 ? '🔊 Unmute' : '🔇 Mute', () => updateAudioClip(a.id, { volume: a.volume === 0 ? 1 : 0 })],
+    null,
+    ['Fade in + out 1 s', () => updateAudioClip(a.id, { fadeIn: 1000, fadeOut: 1000 })],
+    ['No fades', () => updateAudioClip(a.id, { fadeIn: 0, fadeOut: 0 })],
+    ['Background level (25 %)', () => updateAudioClip(a.id, { volume: 0.25 })],
+    ['Fit to the video length', () => updateAudioClip(a.id, { start: 0, out: a.in + programDurationMs(), fadeOut: Math.max(a.fadeOut, 1500) })],
+    null,
+    ['⚙ Open in the Clips tab', () => switchTab('cuts')],
+    ['🗑 Delete (Del)', () => removeAudioClip(a.id)],
+  ]);
+}
+
 function closeClipMenu() {
   clipMenu.hidden = true;
 }
@@ -596,10 +686,24 @@ function targetClip() {
   return clipById(selectedClipId) || (locate(playheadMs) || {}).clip || null;
 }
 
+function targetAudio() {
+  return tlFocus === 'audio' ? audioClipById(selectedAudioClipId) : null;
+}
+
 function syncClipTools() {
-  const c = targetClip();
   const speedEl = document.getElementById('tlSpeed');
   const volEl = document.getElementById('tlVolume');
+  document.getElementById('tlUndo').disabled = !undoStack.length;
+  document.getElementById('tlRedo').disabled = !redoStack.length;
+  const snd = targetAudio();
+  if (snd) {
+    speedEl.disabled = true;
+    volEl.disabled = false;
+    if (document.activeElement !== volEl) volEl.value = Math.round(snd.volume * 100);
+    document.getElementById('tlVolumeVal').textContent = Math.round(snd.volume * 100) + '%';
+    return;
+  }
+  const c = targetClip();
   speedEl.disabled = volEl.disabled = !c;
   if (!c) return;
   if (![...speedEl.options].some(o => Number(o.value) === c.speed)) {
@@ -608,8 +712,6 @@ function syncClipTools() {
   speedEl.value = String(c.speed);
   if (document.activeElement !== volEl) volEl.value = Math.round(c.volume * 100);
   document.getElementById('tlVolumeVal').textContent = c.speed !== 1 ? 'muted' : Math.round(c.volume * 100) + '%';
-  document.getElementById('tlUndo').disabled = !undoStack.length;
-  document.getElementById('tlRedo').disabled = !redoStack.length;
 }
 
 function flashTimelineHint(msg) {
@@ -626,6 +728,7 @@ function deleteSelection() {
     else if (tlFocus === 'image' && selectedImageId) removeImage(selectedImageId);
     else if (tlFocus === 'sub' && selectedSubtitleId) { pushHistory(); removeSubtitle(selectedSubtitleId); projectChanged(); }
     else if (tlFocus === 'shot' && selectedShotId) { removeShot(selectedShotId); selectedShotId = null; }
+    else if (tlFocus === 'audio' && selectedAudioClipId) removeAudioClip(selectedAudioClipId);
     else if (tlFocus === 'zoom' && selectedClickIdx !== null && clicks[selectedClickIdx]) {
       pushHistory();
       clicks[selectedClickIdx].enabled = false; // events are recorded data: turned off, not deleted
@@ -645,9 +748,9 @@ function timelineKeydown(e) {
   const key = e.key.toLowerCase();
   const frame = 1000 / 30;
   const run = fn => { e.preventDefault(); try { fn(); } catch (err) { flashTimelineHint(err.message); } };
-  if (!mod && key === 's') run(() => splitClipAt(playheadMs));
+  if (!mod && key === 's') run(splitAtPlayhead);
   else if (!mod && (e.key === 'Delete' || e.key === 'Backspace')) run(deleteSelection);
-  else if (mod && key === 'd') run(() => { const c = targetClip(); if (c) duplicateClip(c.id); });
+  else if (mod && key === 'd') run(duplicateSelection);
   else if (e.key === 'ArrowLeft') run(() => seekTo(Math.max(0, playheadMs - (e.shiftKey ? 1000 : frame)) / 1000));
   else if (e.key === 'ArrowRight') run(() => seekTo(Math.min(programDurationMs(), playheadMs + (e.shiftKey ? 1000 : frame)) / 1000));
   else if (e.key === 'Home') run(() => seekTo(0));
@@ -658,16 +761,26 @@ function timelineKeydown(e) {
   else if (e.key === 'Escape') closeClipMenu();
 }
 
+// S / ✂ Split: the selected sound when it is under the playhead, else the video clip
+function splitAtPlayhead() {
+  const a = targetAudio();
+  if (a && playheadMs > a.start && playheadMs < a.start + audioClipLen(a)) return splitAudioClipAt(a.id, playheadMs);
+  return splitClipAt(playheadMs);
+}
+
+function duplicateSelection() {
+  const a = targetAudio();
+  if (a) return duplicateAudioClip(a.id);
+  const c = targetClip();
+  if (c) return duplicateClip(c.id);
+}
+
 function setupTimeline() {
   // Toolbar
-  document.getElementById('tlSplit').addEventListener('click', () => {
-    try { splitClipAt(playheadMs); } catch (err) { flashTimelineHint(err.message); }
-  });
+  const guarded = fn => () => { try { fn(); } catch (err) { flashTimelineHint(err.message); } };
+  document.getElementById('tlSplit').addEventListener('click', guarded(splitAtPlayhead));
   document.getElementById('tlDelete').addEventListener('click', deleteSelection);
-  document.getElementById('tlDuplicate').addEventListener('click', () => {
-    const c = targetClip();
-    if (c) duplicateClip(c.id);
-  });
+  document.getElementById('tlDuplicate').addEventListener('click', guarded(duplicateSelection));
   const speedEl = document.getElementById('tlSpeed');
   speedEl.innerHTML = SPEED_CHOICES.map(sp => `<option value="${sp}">${sp}×</option>`).join('');
   speedEl.addEventListener('change', () => {
@@ -678,6 +791,12 @@ function setupTimeline() {
   volEl.addEventListener('pointerdown', pushHistory);
   volEl.addEventListener('keydown', e => { if (e.key.startsWith('Arrow')) pushHistory(); });
   volEl.addEventListener('input', () => {
+    const snd = targetAudio();
+    if (snd) {
+      snd.volume = Number(volEl.value) / 100;
+      document.getElementById('tlVolumeVal').textContent = volEl.value + '%';
+      return;
+    }
     const c = targetClip();
     if (!c) return;
     c.volume = Number(volEl.value) / 100;
@@ -732,8 +851,10 @@ function setupTimeline() {
     if (!types.includes(MEDIA_DRAG_TYPE) && !types.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
+    document.body.classList.remove('dropping');
     e.dataTransfer.dropEffect = 'copy';
-    showDropMarker(boundaryNear(pointerMs(e)));
+    const audioDrag = document.body.classList.contains('dragging-audio') || !!e.target.closest('.tl-track-audio');
+    showDropMarker(audioDrag ? pointerMs(e) : boundaryNear(pointerMs(e)));
   });
   tlScroll.addEventListener('dragleave', (e) => {
     if (!tlScroll.contains(e.relatedTarget)) hideDropMarker();
@@ -742,19 +863,24 @@ function setupTimeline() {
     hideDropMarker();
     document.body.classList.remove('dropping', 'dragging-media');
     const id = e.dataTransfer.getData(MEDIA_DRAG_TYPE);
-    const files = [...(e.dataTransfer.files || [])].filter(isVideoFile);
+    const files = [...(e.dataTransfer.files || [])].filter(isMediaFile);
     if (!id && !files.length) return;
     e.preventDefault();
     e.stopPropagation();
-    const at = boundaryNear(pointerMs(e));
+    const ms = pointerMs(e);
+    const onAudioRow = !!e.target.closest('.tl-track-audio');
     if (id) {
       try {
         const m = mediaById(id);
-        const c = insertClip({ mediaId: id, in: 0, out: m.durationMs, index: insertionIndexAt(at, false) });
-        seekTo(clipStartMs(c) / 1000);
+        if (isAudioMedia(m) || onAudioRow) {
+          addAudioClip({ mediaId: id, start: Math.round(snapMs(ms, snapTargets(null)).ms), out: m.durationMs });
+        } else {
+          const c = insertClip({ mediaId: id, in: 0, out: m.durationMs, index: insertionIndexAt(boundaryNear(ms), false) });
+          seekTo(clipStartMs(c) / 1000);
+        }
       } catch (err) { flashTimelineHint(err.message); }
     } else {
-      importMediaFiles(files, { atMs: at });
+      importMediaFiles(files, { atMs: boundaryNear(ms), soundAtMs: Math.round(ms) });
     }
   });
 

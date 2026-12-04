@@ -10,7 +10,7 @@
 // the media they belong to (o.mediaId, default 'main'), so they stay glued to
 // the footage when clips are trimmed, split, reordered or sped up.
 //
-// media: { id, name, mime, durationMs, width, height, hasAudio }
+// media: { id, kind: 'video' | 'audio', name, mime, durationMs, width, height, hasAudio }
 // clip:  { id, mediaId, in, out, speed, volume }   // in/out: ms of source time
 
 const MAIN_MEDIA = 'main';
@@ -53,7 +53,11 @@ function mediaName(id) {
 }
 
 function mediaInUse(id) {
-  return clips.some(c => c.mediaId === id);
+  return clips.some(c => c.mediaId === id) || audioClips.some(a => a.mediaId === id);
+}
+
+function isAudioMedia(m) {
+  return !!m && m.kind === 'audio';
 }
 
 // The recording: always the first media entry
@@ -93,8 +97,8 @@ function finiteDuration(el) {
   });
 }
 
-function createMediaElement(id, blob) {
-  const el = document.createElement('video');
+function createMediaElement(id, blob, tag = 'video') {
+  const el = document.createElement(tag);
   el.preload = 'auto';
   el.playsInline = true;
   el.src = URL.createObjectURL(blob);
@@ -111,8 +115,9 @@ async function loadMediaElements() {
     if (m.id === MAIN_MEDIA || mediaEls.has(m.id)) continue;
     const blob = await idbGet(`media:${m.id}`).catch(() => null);
     if (!blob) { console.warn('[MCR media] Missing file for', m.id, m.name); continue; }
-    const el = createMediaElement(m.id, blob);
+    const el = createMediaElement(m.id, blob, isAudioMedia(m) ? 'audio' : 'video');
     try { await waitForMetadata(el); await finiteDuration(el); } catch (err) { console.warn(err); }
+    if (isAudioMedia(m)) buildPeaks(m.id);
   }
 }
 
@@ -127,19 +132,33 @@ async function probeAudio(blob) {
 }
 
 const VIDEO_FILE_RE = /\.(mp4|webm|mov|mkv|m4v)$/i;
+const AUDIO_FILE_RE = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|weba)$/i;
+const AUDIO_EXT_MIME = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg',
+  oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', weba: 'audio/webm' };
 
 function isVideoFile(f) {
   return (f.type || '').startsWith('video/') || VIDEO_FILE_RE.test(f.name || '');
 }
 
+function isAudioFile(f) {
+  return (f.type || '').startsWith('audio/') || AUDIO_FILE_RE.test(f.name || '');
+}
+
+function isMediaFile(f) {
+  return isVideoFile(f) || isAudioFile(f);
+}
+
 // Adds a video to the media bin (not to the timeline). Not an undo step:
 // the file stays in the bin until the user removes it
 async function importMedia(blob, name = '') {
-  const type = blob.type || (/\.webm$/i.test(name) ? 'video/webm' : /\.mov$/i.test(name) ? 'video/quicktime' : 'video/mp4');
-  if (!type.startsWith('video/')) throw new Error(`"${name || 'That file'}" is not a video.`);
+  const ext = (name.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase();
+  const type = blob.type || AUDIO_EXT_MIME[ext] ||
+    (/\.webm$/i.test(name) ? 'video/webm' : /\.mov$/i.test(name) ? 'video/quicktime' : 'video/mp4');
+  const audio = type.startsWith('audio/');
+  if (!audio && !type.startsWith('video/')) throw new Error(`"${name || 'That file'}" is not a video or a sound.`);
   const typed = blob.type === type ? blob : new Blob([blob], { type });
   const id = `m${nextMediaId++}`;
-  const el = createMediaElement(id, typed);
+  const el = createMediaElement(id, typed, audio ? 'audio' : 'video');
   try {
     await waitForMetadata(el);
     await finiteDuration(el);
@@ -147,16 +166,19 @@ async function importMedia(blob, name = '') {
     el.remove();
     mediaEls.delete(id);
     mediaBlobs.delete(id);
-    throw new Error(`Cannot open "${name}": ${err.message}. Convert it to MP4 (H.264) or WebM.`);
+    throw new Error(`Cannot open "${name}": ${err.message}. ${audio ? 'Use MP3, WAV, M4A or OGG.' : 'Convert it to MP4 (H.264) or WebM.'}`);
   }
-  const m = {
-    id, name: name || `Video ${id.slice(1)}`, mime: type,
-    durationMs: Math.round(el.duration * 1000), width: el.videoWidth, height: el.videoHeight,
-    hasAudio: await probeAudio(typed),
-  };
+  const m = audio
+    ? { id, kind: 'audio', name: name || `Sound ${id.slice(1)}`, mime: type, durationMs: Math.round(el.duration * 1000), hasAudio: true }
+    : {
+      id, kind: 'video', name: name || `Video ${id.slice(1)}`, mime: type,
+      durationMs: Math.round(el.duration * 1000), width: el.videoWidth, height: el.videoHeight,
+      hasAudio: await probeAudio(typed),
+    };
   await idbPut(`media:${id}`, typed);
   mediaList.push(m);
-  buildThumbnails(id);
+  if (audio) buildPeaks(id);
+  else buildThumbnails(id);
   projectChanged();
   return m;
 }
@@ -164,7 +186,7 @@ async function importMedia(blob, name = '') {
 // Only media no clip uses can leave the bin
 function removeMedia(id) {
   if (id === MAIN_MEDIA) throw new Error('The recording cannot be removed from the bin');
-  if (mediaInUse(id)) throw new Error('That video is on the timeline; delete its clips first');
+  if (mediaInUse(id)) throw new Error('That file is on the timeline; delete its clips first');
   const i = mediaList.findIndex(m => m.id === id);
   if (i < 0) throw new Error(`No media with id "${id}"`);
   mediaList.splice(i, 1);
@@ -192,7 +214,7 @@ const THUMB_MAX = 60;
 
 async function buildThumbnails(id) {
   const blob = mediaBlobs.get(id);
-  if (!blob || mediaThumbs.has(id)) return;
+  if (!blob || mediaThumbs.has(id) || isAudioMedia(mediaById(id))) return;
   const entry = { stepMs: 1000, urls: [] };
   mediaThumbs.set(id, entry);
   const v = document.createElement('video');
@@ -350,6 +372,7 @@ function normalizeClip(c) {
 
 function makeClip(p) {
   if (!mediaById(p.mediaId)) throw new Error(`No media with id "${p.mediaId}"`);
+  if (isAudioMedia(mediaById(p.mediaId))) throw new Error(`"${mediaName(p.mediaId)}" is a sound: put it on the audio track`);
   return normalizeClip({ id: `v${nextClipId++}`, mediaId: p.mediaId, in: p.in ?? 0, out: p.out, speed: p.speed ?? 1, volume: p.volume ?? 1 });
 }
 
@@ -379,6 +402,7 @@ function initSequence(sourceName) {
   for (const c of clips) normalizeClip(c);
   buildThumbnails(MAIN_MEDIA);
   for (const m of mediaList) if (m.id !== MAIN_MEDIA) buildThumbnails(m.id);
+  for (const a of audioClips) normalizeAudioClip(a);
 }
 
 let legacySegments = null; // segments of a project saved before clips existed
@@ -657,7 +681,7 @@ function cueSequence(pMs) {
 // --- Persistence helpers ---
 
 function sequenceSnapshot() {
-  return { mediaList, clips, nextClipId, nextMediaId };
+  return { mediaList, clips, nextClipId, nextMediaId, audioClips, nextAudioClipId };
 }
 
 function applySequenceSnapshot(snap) {
@@ -671,6 +695,9 @@ function applySequenceSnapshot(snap) {
     legacySegments = snap.segments; // converted once the recording's length is known
   }
   nextClipId = Math.max(nextClipId, snap.nextClipId || clips.length + 1);
+  audioClips = (snap.audioClips || []).map(normalizeAudioClip);
+  nextAudioClipId = Math.max(nextAudioClipId, snap.nextAudioClipId || audioClips.length + 1);
+  if (selectedAudioClipId && !audioClips.some(a => a.id === selectedAudioClipId)) selectedAudioClipId = null;
   if (selectedClipId && !clipById(selectedClipId)) selectedClipId = null;
   // Restoring an undo step while the editor is open: durations are known
   if (sourceVideo.duration && legacySegments) initSequence();

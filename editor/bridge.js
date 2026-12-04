@@ -224,14 +224,30 @@ function serializeClip(l) {
   };
 }
 
+function serializeAudioClip(a) {
+  return {
+    id: a.id,
+    media_id: a.mediaId,
+    media_name: mediaName(a.mediaId),
+    start_sec: round(a.start / 1000),                 // program time
+    end_sec: round((a.start + audioClipLen(a)) / 1000),
+    in_sec: round(a.in / 1000),                       // part of the file
+    out_sec: round(a.out / 1000),
+    volume: a.volume,
+    fade_in_sec: round(a.fadeIn / 1000),
+    fade_out_sec: round(a.fadeOut / 1000),
+  };
+}
+
 function serializeMedia(m) {
   return {
     id: m.id,
+    kind: isAudioMedia(m) ? 'audio' : 'video',
     name: m.name,
     duration_sec: round((m.durationMs || 0) / 1000),
     width: m.width, height: m.height,
     has_audio: m.hasAudio !== false,
-    clips_on_timeline: clips.filter(c => c.mediaId === m.id).length,
+    clips_on_timeline: clips.filter(c => c.mediaId === m.id).length + audioClips.filter(a => a.mediaId === m.id).length,
   };
 }
 
@@ -239,6 +255,7 @@ function serializeTimeline() {
   return {
     duration_sec: round(programDurationMs() / 1000),
     clips: clipLayout().map(serializeClip),
+    audio_clips: [...audioClips].sort((a, b) => a.start - b.start).map(serializeAudioClip),
     // Stretches of the recording that are not in the final video
     cuts: cutRanges(MAIN_MEDIA).map(r => ({ start_sec: round(r.start / 1000), end_sec: round(r.end / 1000) })),
   };
@@ -799,11 +816,37 @@ const BRIDGE_METHODS = {
     const m = await importMedia(new Blob([bytes], { type: mime }), name);
     switchTab('media');
     let clip = null;
-    if (add_to_timeline) {
+    if (add_to_timeline && isAudioMedia(m)) {
+      clip = serializeAudioClip(addAudioClip({ mediaId: m.id, start: secToMs(at_sec) ?? 0, out: m.durationMs }));
+    } else if (add_to_timeline) {
       const c = insertClip({ mediaId: m.id, in: 0, out: m.durationMs, atMs: secToMs(at_sec) });
       clip = serializeClip(clipLayout().find(l => l.clip === c));
     }
     return { media: serializeMedia(m), clip, timeline: serializeTimeline() };
+  },
+
+  async add_audio_clip({ media_id, start_sec, in_sec, out_sec, volume, fade_in_sec, fade_out_sec }) {
+    const id = mediaParam(media_id);
+    if (!id) throw new Error('Pass media_id of a sound (or a video with sound) in the media bin');
+    const a = addAudioClip({
+      mediaId: id, start: secToMs(start_sec) ?? 0, in: secToMs(in_sec), out: secToMs(out_sec),
+      volume, fadeIn: secToMs(fade_in_sec), fadeOut: secToMs(fade_out_sec),
+    });
+    switchTab('cuts');
+    return { audio_clip: serializeAudioClip(a), timeline_duration_sec: round(programDurationMs() / 1000) };
+  },
+
+  async update_audio_clip({ id, start_sec, in_sec, out_sec, volume, fade_in_sec, fade_out_sec }) {
+    const a = updateAudioClip(id, {
+      start: secToMs(start_sec), in: secToMs(in_sec), out: secToMs(out_sec),
+      volume, fadeIn: secToMs(fade_in_sec), fadeOut: secToMs(fade_out_sec),
+    });
+    return { audio_clip: serializeAudioClip(a) };
+  },
+
+  async remove_audio_clip({ id }) {
+    removeAudioClip(id);
+    return { removed: id };
   },
 
   async remove_media({ id }) {

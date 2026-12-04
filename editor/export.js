@@ -102,7 +102,7 @@ async function exportVideo({ label = '' } = {}) {
 // One Mediabunny input per media file used on the timeline
 function openInputs(MB) {
   const inputs = new Map();
-  for (const id of new Set(clips.map(c => c.mediaId))) {
+  for (const id of new Set([...clips.map(c => c.mediaId), ...audioClips.map(a => a.mediaId)])) {
     const blob = mediaBlobs.get(id) || (id === MAIN_MEDIA ? videoBlob : null);
     if (!blob) throw new Error(`The file of "${mediaName(id)}" is missing; re-import it`);
     inputs.set(id, new MB.Input({ source: new MB.BlobSource(blob), formats: MB.ALL_FORMATS }));
@@ -122,14 +122,17 @@ async function exportOffline(job) {
     const videoTracks = new Map();
     const audioTracks = new Map();
     for (const [id, input] of inputs) {
-      const vt = await input.getPrimaryVideoTrack();
-      if (!vt) throw new Error(`"${mediaName(id)}" has no video track`);
-      videoTracks.set(id, vt);
+      if (!isAudioMedia(mediaById(id))) {
+        const vt = await input.getPrimaryVideoTrack();
+        if (!vt) throw new Error(`"${mediaName(id)}" has no video track`);
+        videoTracks.set(id, vt);
+      }
       const at = await input.getPrimaryAudioTrack();
       if (at) audioTracks.set(id, at);
     }
     // Sound only when some clip that plays at 1× has some
-    const anyAudio = clips.some(c => c.speed === 1 && c.volume > 0 && audioTracks.has(c.mediaId));
+    const anyAudio = clips.some(c => c.speed === 1 && c.volume > 0 && audioTracks.has(c.mediaId)) ||
+      audioClips.some(a => a.volume > 0 && audioTracks.has(a.mediaId) && a.start < programDurationMs());
 
     const W = previewCanvas.width, H = previewCanvas.height;
     const videoQuality = new MB.Quality({ bitrate: exportBitrate(W, H) });
@@ -251,6 +254,39 @@ async function mixAudio(MB, audioTracks, job) {
         const i0 = Math.floor(pos), k = pos - i0;
         const i1 = Math.min(buffer.length - 1, i0 + 1);
         let g = c.volume;
+        const fromStart = o - o0, toEnd = o1 - 1 - o;
+        if (fromStart < fade) g *= fromStart / fade;
+        if (toEnd < fade) g *= toEnd / fade;
+        for (let ch = 0; ch < EXPORT_CHANNELS; ch++) {
+          const d = data[Math.min(ch, chans - 1)];
+          out[ch][o] += (d[i0] + (d[i1] - d[i0]) * k) * g;
+        }
+      }
+    }
+  }
+  // Music, voice-over and sound effects on the audio track (program time)
+  for (const a of audioClips) {
+    if (job.cancelled) throw new ExportCancelled();
+    const track = audioTracks.get(a.mediaId);
+    if (!track || a.volume <= 0) continue;
+    const o0 = Math.round(a.start / 1000 * sr);
+    if (o0 >= total) continue;
+    const o1 = Math.min(total, o0 + Math.round(audioClipLen(a) / 1000 * sr));
+    const sink = new MB.AudioBufferSink(track);
+    for await (const { buffer, timestamp } of sink.buffers(a.in / 1000, a.out / 1000)) {
+      if (job.cancelled) throw new ExportCancelled();
+      const srcSr = buffer.sampleRate;
+      const chans = buffer.numberOfChannels;
+      const data = Array.from({ length: chans }, (_, ch) => buffer.getChannelData(ch));
+      const bufStartOut = o0 + (timestamp - a.in / 1000) * sr;
+      const from = Math.max(o0, Math.ceil(bufStartOut));
+      const to = Math.min(o1, Math.floor(bufStartOut + buffer.length * sr / srcSr));
+      for (let o = from; o < to; o++) {
+        const pos = (o - bufStartOut) * srcSr / sr;
+        const i0 = Math.floor(pos), k = pos - i0;
+        const i1 = Math.min(buffer.length - 1, i0 + 1);
+        // Fades plus a tiny edge ramp so a hard start/end doesn't click
+        let g = audioClipGain(a, (o - o0) / sr * 1000);
         const fromStart = o - o0, toEnd = o1 - 1 - o;
         if (fromStart < fade) g *= fromStart / fade;
         if (toEnd < fade) g *= toEnd / fade;

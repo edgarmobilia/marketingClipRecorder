@@ -119,6 +119,12 @@ slider, or **Fit**). The **+** on each row adds one at the playhead.
   zoom to shift it, its edges to change the zoom-in / zoom-out time, its dot to move the click; double-click turns it
   on or off.
 
+- **Music and sound effects**: import MP3, WAV, M4A, OGG or FLAC in the Media tab and drop them on the **Audio**
+  row (or *+ At playhead* / *+ From start*). Sounds stay at their time in the final video when you edit the clips,
+  overlap freely and are mixed with the clips' own sound. Each shows its waveform and volume line: drag it to move,
+  its edges to trim, the yellow dots at its top corners to fade in / out. Right-click for split, duplicate, mute,
+  fades, *Background level (25 %)* or *Fit to the video length*; the Clips tab has volume and fade sliders.
+
 Texts, images, subtitles and zooms stay glued to the footage they were added on: trimming, splitting, reordering or
 speeding up clips keeps them in sync. **Speed up idle parts automatically** (Clips tab) finds stretches with no
 clicks, typing or cursor movement and plays them at 8×.

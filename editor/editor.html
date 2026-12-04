@@ -63,9 +63,9 @@
       <!-- Media bin: the recording + imported videos -->
       <div class="tab-panel hidden" id="panel-media">
         <div class="panel-section">
-          <button id="mediaImportBtn" class="btn btn-sm btn-primary">+ Import videos…</button>
-          <input type="file" id="mediaInput" accept="video/*,.mkv,.mov,.m4v" multiple hidden>
-          <div class="text-hint" id="mediaHint">Drop video files here or straight onto the timeline. Drag a card onto the video track to insert it.</div>
+          <button id="mediaImportBtn" class="btn btn-sm btn-primary">+ Import videos or sounds…</button>
+          <input type="file" id="mediaInput" accept="video/*,audio/*,.mkv,.mov,.m4v,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac" multiple hidden>
+          <div class="text-hint" id="mediaHint">Videos, music and sound effects (MP4, WebM, MP3, WAV, M4A…). Drop files here or straight onto the timeline, or drag a card onto it.</div>
         </div>
         <div id="mediaList" class="media-list"></div>
       </div>
@@ -176,6 +176,10 @@
           <div class="text-hint" id="segmentsHint"></div>
         </div>
         <div id="segmentList" class="click-list"></div>
+        <div class="panel-section panel-sub">
+          <div class="field-label">Sounds <span id="audioCount"></span></div>
+          <div id="audioList" class="click-list"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -255,6 +259,7 @@
   <script src="editor.js"></script>
   <script src="texts.js"></script>
   <script src="images.js"></script>
+  <script src="audiotrack.js"></script>
   <script src="segments.js"></script>
   <script src="media.js"></script>
   <script src="timeline.js"></script>

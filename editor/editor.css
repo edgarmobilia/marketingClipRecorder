@@ -1285,3 +1285,27 @@ body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select:
 /* Eight tabs: two rows of four */
 .sidebar-tabs { display: grid; grid-template-columns: repeat(4, 1fr); }
 .sidebar-tabs .sidebar-tab { padding: 8px 2px; }
+
+/* Audio track */
+.tl-item-audio {
+  background: rgba(20, 150, 110, 0.28);
+  border-color: rgba(60, 220, 160, 0.75);
+}
+.tl-item-audio .tl-item-label { position: relative; z-index: 1; text-shadow: 0 1px 2px #000; }
+.tl-wave { position: absolute; left: 0; top: 2px; height: calc(100% - 4px); pointer-events: none; }
+.tl-fade {
+  position: absolute;
+  top: 1px;
+  width: 10px; height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: #ffd36e;
+  border: 1px solid #000;
+  cursor: ew-resize;
+  z-index: 4;
+  opacity: 0;
+}
+.tl-fade.r { margin-left: 0; margin-right: -5px; }
+.tl-item-audio:hover .tl-fade, .tl-item-audio.active .tl-fade { opacity: 1; }
+.media-thumb.sound { background: linear-gradient(135deg, #0f3d30, #12251f); font-size: 22px; }
+.panel-sub { border-top: 1px solid var(--border); }
