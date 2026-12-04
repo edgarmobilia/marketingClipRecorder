@@ -29,8 +29,10 @@
       </div>
     </div>
     <div class="toolbar-right">
-      <button id="openVideoBtn" class="btn" title="Edit any video file (or drop it on the editor)">Open video…</button>
-      <input type="file" id="openVideoInput" accept="video/*,.mkv,.mov,.m4v" hidden>
+      <span class="project-status" id="projectStatus" role="status"></span>
+      <button id="saveProjectBtn" class="btn" title="Save the edit as a project file you can open again later (Ctrl+S · Ctrl+Shift+S: save as)">💾 Save project</button>
+      <button id="openVideoBtn" class="btn" title="Open a video to edit, or a saved project (.mcrproj) — or drop it on the editor">Open…</button>
+      <input type="file" id="openVideoInput" accept="video/*,.mkv,.mov,.m4v,.mcrproj" hidden>
       <div class="format-picker" title="Output format">
         <select id="aspectSelect" class="btn">
           <option value="source">Original</option>
@@ -301,6 +303,7 @@
   <script src="export.js"></script>
   <script src="fxpanel.js"></script>
   <script src="guidelines.js"></script>
+  <script src="project.js"></script>
   <script src="bridge.js"></script>
 </body>
 </html>

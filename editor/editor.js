@@ -762,11 +762,13 @@ async function loadData() {
   if (data.mcrEditorFresh) {
     chrome.storage.session.remove('mcrEditorFresh');
     await idbPut('project', null);
+    await loadProjectFileInfo(true);
     await clearImageAssets().catch(console.error);
     await clearMediaAssets().catch(console.error);
   } else {
     const saved = await idbGet('project');
     if (saved) applySnapshot(saved);
+    await loadProjectFileInfo(false);
   }
   sourceName = data.mcrEditorSourceName || '';
 
@@ -859,6 +861,7 @@ function projectChanged() {
   // The frame under the playhead may now come from another clip
   if (!isSequencePlaying()) cueSequence(playheadMs).then(rerender);
   saveProject();
+  if (typeof scheduleProjectStatus === 'function') scheduleProjectStatus();
 }
 
 async function idbGet(key) {
@@ -924,6 +927,7 @@ function setupVideo(blob) {
     editorReady = true;
     document.body.classList.add('ready');
     projectChanged();
+    projectBaselineNow();
 
     // Draw first frame
     cueSequence(0).then(() => {
@@ -1294,7 +1298,8 @@ function hasEdits() {
 
 async function pickAndOpen(file) {
   if (!file) return;
-  if (hasEdits() && !confirm('Open this video instead of the current clip? The current edits will be lost.')) return;
+  if (isProjectFile(file)) return pickAndOpenProject(file);
+  if (hasUnsavedChanges() && !confirm('Open this video instead of the current clip? Changes not saved to a project file (Ctrl+S) will be lost.')) return;
   try {
     await openVideoFile(file, file.name);
   } catch (err) {
@@ -1330,6 +1335,12 @@ document.addEventListener('drop', (e) => {
     addImageFromFile(img);
     return;
   }
+  const proj = files.find(isProjectFile);
+  if (proj) {
+    e.preventDefault();
+    pickAndOpenProject(proj);
+    return;
+  }
   const videos = files.filter(editorReady ? isMediaFile : isVideoFile);
   if (!videos.length) return;
   e.preventDefault();
@@ -1351,6 +1362,7 @@ document.addEventListener('DOMContentLoaded', () => loadData()
     setupMediaPanel();
     setupTimeline();
     setupGuidelines();
+    setupProjectFile();
     setupCursorPanel();
     setupSubtitlesPanel();
     setupVideo(blob);

@@ -120,6 +120,20 @@ length, formats, music, what to avoid. Claude receives them every time it opens 
 follows them over its built-in defaults. You can also tell Claude where they are and it saves the path itself
 (`set_guidelines_path`). Without an editor setting, the `MCR_GUIDELINES` environment variable of the MCP server is used.
 
+## Saving the edit (project files)
+
+The editor keeps your current edit automatically while you work, but only one, and opening another video
+replaces it. To keep an edit, **💾 Save project** (Ctrl+S) writes a `.mcrproj` file. The file holds every change
+(clips, cuts, texts, zooms, subtitles, sounds, effects) **and** the footage it uses: the recording, imported videos
+and sounds, and pictures. You can close the editor, open another video, or move the file to another computer, then
+reopen it with **Open…** (or drop it on the editor) and carry on where you left off. It is not a video: **Export**
+renders that.
+
+- Ctrl+S saves back into the same file; **Ctrl+Shift+S** saves a copy under a new name (for example, to keep
+  versions).
+- Next to the button you see the file name; a **•** means there are changes not saved to it yet.
+- Claude can do the same with `save_project` / `open_project` and a path on this computer.
+
 ## Timeline, clips and media
 
 The final video is a **sequence of clips** on the video track of the timeline. A clip plays a stretch of one video

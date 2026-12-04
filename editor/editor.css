@@ -1412,3 +1412,14 @@ body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select:
 .fx-editor input[type="number"] { width: 80px; }
 #fxHint.flash { color: #f5b041; }
 .sidebar-tabs { grid-template-columns: repeat(5, 1fr); }
+
+/* Project file */
+.project-status {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#saveProjectBtn.dirty { border-color: #f5b041; }

@@ -473,7 +473,7 @@ Everything is data: never edit the editor's source code to change a look. If som
 tools, say what is missing.
 `.trim();
 
-const server = new McpServer({ name: 'clip-editor', version: '1.5.0' }, { instructions: DIRECTOR_GUIDE });
+const server = new McpServer({ name: 'clip-editor', version: '1.6.0' }, { instructions: DIRECTOR_GUIDE });
 
 const STYLE_HELP =
   'Styles are layout presets with a sober default look: "title" (statement on a solid dark card, left-aligned ' +
@@ -1292,6 +1292,58 @@ server.registerTool('open_video', {
   if (size > OPEN_VIDEO_MAX_MB * 1e6) throw new Error(`The file is ${Math.round(size / 1e6)} MB; the limit is ${OPEN_VIDEO_MAX_MB} MB.`);
   const data = (await fs.readFile(file)).toString('base64');
   return asText(await callEditor('open_video', { data, mime, name: path.basename(file) }));
+}));
+
+const PROJECT_CHUNK = 8 * 1024 * 1024;
+
+server.registerTool('save_project', {
+  title: 'Save the edit as a project file',
+  description:
+    'Saves the whole edit — clips, cuts, texts, zooms, subtitles, sounds, effects — together with the footage it ' +
+    'uses (recording, imported videos and sounds, pictures) into one .mcrproj file, so the user (or you) can open ' +
+    'it later with open_project or the Open… button in the editor and keep editing. This is NOT an export: use ' +
+    'export_video for the finished video. Save before risky changes or when the user wants to keep a version.',
+  inputSchema: { path: z.string().describe('Absolute path of the .mcrproj file to write (the extension is added if missing)') },
+}, (args) => run(async () => {
+  let file = path.resolve(args.path);
+  if (!/\.mcrproj$/i.test(file)) file += '.mcrproj';
+  const { size } = await callEditor('project_bundle_prepare', {});
+  const tmp = `${file}.part`;
+  const fh = await fs.open(tmp, 'w');
+  try {
+    for (let offset = 0; offset < size; offset += PROJECT_CHUNK) {
+      const { data } = await callEditor('project_bundle_chunk', { offset, length: PROJECT_CHUNK });
+      await fh.write(Buffer.from(data, 'base64'));
+    }
+  } finally {
+    await fh.close();
+  }
+  await fs.rename(tmp, file);
+  await callEditor('project_bundle_saved', { name: path.basename(file), path: file });
+  return asText({ saved: file, size_mb: Math.round(size / 1e5) / 10 });
+}));
+
+server.registerTool('open_project', {
+  title: 'Open a project file',
+  description:
+    'Opens a .mcrproj project saved earlier (by save_project or the Save project button in the editor) and replaces ' +
+    'the current edit with it. The editor reloads; call get_project a few seconds later.',
+  inputSchema: { path: z.string().describe('Absolute path of the .mcrproj file') },
+  annotations: { destructiveHint: true },
+}, (args) => run(async () => {
+  const file = path.resolve(args.path);
+  const fh = await fs.open(file, 'r');
+  try {
+    const { size } = await fh.stat();
+    const buf = Buffer.alloc(Math.min(PROJECT_CHUNK, size));
+    for (let offset = 0, index = 0; offset < size; offset += PROJECT_CHUNK, index++) {
+      const { bytesRead } = await fh.read(buf, 0, Math.min(PROJECT_CHUNK, size - offset), offset);
+      await callEditor('project_upload_chunk', { index, data: buf.subarray(0, bytesRead).toString('base64') });
+    }
+  } finally {
+    await fh.close();
+  }
+  return asText(await callEditor('project_upload_open', { name: path.basename(file) }));
 }));
 
 server.registerTool('import_media', {

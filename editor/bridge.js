@@ -80,6 +80,8 @@ async function handleBridgeCall(ws, msg) {
 // --- Serialization (editor units → API units: seconds, 0–1 coordinates) ---
 
 const round = (v, d = 3) => Math.round(v * 10 ** d) / 10 ** d;
+let bridgeProjectOut = null; // { blob, project } being saved by the MCP server
+let bridgeProjectIn = null;  // Uint8Array chunks of a project being opened
 
 function serializeEvent(c, i) {
   const vw = c.vw || 1, vh = c.vh || 1;
@@ -580,7 +582,7 @@ const BRIDGE_METHODS = {
     await imagesReady(); // names and sizes of the pictures come from the decoded assets
     return {
       // The MCP server reads the guidelines from this path and adds them to the result
-      settings: { guidelines_path: await getGuidelinesPath() || null },
+      settings: { guidelines_path: await getGuidelinesPath() || null, project_file: projectFile ? projectFile.name : null, unsaved_changes: hasUnsavedChanges() },
       recording: {
         duration_sec: round(sourceVideo.duration),
         width: sourceVideo.videoWidth,
@@ -1113,6 +1115,47 @@ const BRIDGE_METHODS = {
     setClaudeStatus('busy', 'Claude: reading the audio…');
     const a = await audioPcmBase64(start_sec, end_sec ?? Infinity);
     return { sample_rate: a.sampleRate, start_sec: round(a.startSec), end_sec: round(a.endSec), peak: round(a.peak), pcm16_base64: a.data };
+  },
+
+  // --- Project files: the server moves the bytes in chunks (big videos) ---
+  async project_bundle_prepare() {
+    setClaudeStatus('busy', 'Claude: saving the project…');
+    const { blob, project } = await buildProjectBundle();
+    bridgeProjectOut = { blob, project };
+    return { size: blob.size };
+  },
+
+  async project_bundle_chunk({ offset, length }) {
+    if (!bridgeProjectOut) throw new Error('Call project_bundle_prepare first');
+    const buf = new Uint8Array(await bridgeProjectOut.blob.slice(offset, offset + length).arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    return { data: btoa(bin) };
+  },
+
+  async project_bundle_saved({ name, path: filePath }) {
+    if (!bridgeProjectOut) throw new Error('Nothing to confirm');
+    await rememberProjectFile({ name, path: filePath, handle: null }, bridgeProjectOut.project);
+    bridgeProjectOut = null;
+    return { saved: name };
+  },
+
+  async project_upload_chunk({ index, data }) {
+    if (index === 0) bridgeProjectIn = [];
+    if (!bridgeProjectIn || bridgeProjectIn.length !== index) throw new Error('Project chunks out of order');
+    const bin = atob(data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    bridgeProjectIn.push(bytes);
+    return { received: index };
+  },
+
+  async project_upload_open({ name }) {
+    if (!bridgeProjectIn) throw new Error('No project uploaded');
+    const blob = new Blob(bridgeProjectIn);
+    bridgeProjectIn = null;
+    const r = await openProjectBlob(blob, name, { reloadDelayMs: 400 });
+    return { ...r, note: 'The editor reloads with the project; call get_project in a few seconds.' };
   },
 
   async open_video({ data, mime, name = '' }) {
