@@ -13,6 +13,20 @@
         <span>Clip Editor</span>
       </div>
       <span class="claude-status" id="claudeStatus" title="Start Claude Code in the project folder to let Claude edit this clip">Claude: offline</span>
+      <div class="guidelines">
+        <button id="guidelinesBtn" class="btn btn-sm" aria-haspopup="dialog">📋 Claude guidelines</button>
+        <div class="guidelines-pop" id="guidelinesPop" role="dialog" aria-label="Claude guidelines" hidden>
+          <label for="guidelinesPath" class="field-label">Path to a .md file or a folder of .md files on this computer</label>
+          <input type="text" id="guidelinesPath" placeholder="C:\Users\me\Documents\video-guidelines" spellcheck="false">
+          <div class="text-hint">How Claude should edit your videos — brand, tone, pacing, formats, do's and don'ts.
+            Claude reads them every time it starts editing (get_project) and follows them over its defaults.</div>
+          <div class="text-actions">
+            <span class="text-hint" id="guidelinesStatus"></span>
+            <button id="guidelinesClear" class="btn btn-sm">Clear</button>
+            <button id="guidelinesSave" class="btn btn-sm btn-primary">Save</button>
+          </div>
+        </div>
+      </div>
     </div>
     <div class="toolbar-right">
       <button id="openVideoBtn" class="btn" title="Edit any video file (or drop it on the editor)">Open video…</button>
@@ -269,6 +283,7 @@
   <script src="analysis.js"></script>
   <script src="subtitles.js"></script>
   <script src="export.js"></script>
+  <script src="guidelines.js"></script>
   <script src="bridge.js"></script>
 </body>
 </html>

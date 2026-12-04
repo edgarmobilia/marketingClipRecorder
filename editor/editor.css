@@ -1344,3 +1344,35 @@ body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select:
 }
 .tl-track-video:hover .tl-trans-add, .tl-trans-add:focus-visible { opacity: 1; }
 .tl-trans-add:hover { background: var(--accent); border-color: var(--accent); }
+
+/* Claude guidelines path */
+.guidelines { position: relative; margin-left: 8px; }
+#guidelinesBtn.active { border-color: #2f6b40; color: #8fe3a5; }
+.guidelines-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 420px;
+  z-index: 1500;
+  background: #1f1f26;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.55);
+}
+.guidelines-pop[hidden] { display: none; }
+.guidelines-pop input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  font-family: Consolas, monospace;
+}
+.guidelines-pop .text-actions { display: flex; align-items: center; gap: 6px; }
+.guidelines-pop .text-actions .text-hint { flex: 1; }

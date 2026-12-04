@@ -267,6 +267,45 @@ async function bridgeStatus() {
 
 const asText = (obj) => ({ content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }] });
 
+// --- The user's editing guidelines (.md) ---
+// The editor stores a path (file or folder); this server reads it. The
+// MCR_GUIDELINES environment variable is used when the editor has none.
+
+const GUIDELINES_MAX_BYTES = 200_000;
+
+async function readGuidelines(p) {
+  if (!p) return null;
+  const target = path.resolve(p);
+  let st;
+  try { st = await fs.stat(target); } catch { return { path: target, error: 'Not found on this computer' }; }
+  let files;
+  if (st.isDirectory()) {
+    files = (await fs.readdir(target))
+      .filter(f => /\.(md|markdown|txt)$/i.test(f))
+      .sort((a, b) => a.localeCompare(b))
+      .map(f => path.join(target, f));
+    if (!files.length) return { path: target, error: 'The folder has no .md files' };
+  } else {
+    files = [target];
+  }
+  const out = [];
+  let total = 0;
+  for (const f of files) {
+    let text = await fs.readFile(f, 'utf8');
+    if (total + text.length > GUIDELINES_MAX_BYTES) text = text.slice(0, Math.max(0, GUIDELINES_MAX_BYTES - total)) + '\n…(truncated)';
+    total += text.length;
+    out.push({ file: path.basename(f), text });
+    if (total >= GUIDELINES_MAX_BYTES) break;
+  }
+  return { path: target, files: out };
+}
+
+async function editorGuidelines(fromProject) {
+  const p = fromProject !== undefined ? fromProject
+    : (await callEditor('get_settings').catch(() => ({}))).guidelines_path;
+  return readGuidelines(p || process.env.MCR_GUIDELINES || '');
+}
+
 function asImage(result, caption) {
   const { image, mime, ...meta } = result;
   return {
@@ -292,6 +331,10 @@ async function run(fn) {
 const DIRECTOR_GUIDE = `
 You are the editor/director of short product-demo clips (marketing). The user records; you decide and improve.
 Prefer making good decisions yourself over asking the user to tweak sliders — then summarise what you changed.
+
+USER GUIDELINES
+- get_project returns user_guidelines when the user saved a path to their own .md instructions (brand, tone,
+  pacing, formats…). Read them first; where they disagree with this guide, the user's guidelines win.
 
 WORKFLOW
 1. get_project (events with element labels, texts, timeline clips + cuts, media, camera, cursor) and analyze_video
@@ -501,7 +544,36 @@ server.registerTool('get_project', {
     'the camera options; all text overlays, images (and image_assets) and subtitles. Call this first.',
   inputSchema: {},
   annotations: { readOnlyHint: true },
-}, () => run(async () => asText(await callEditor('get_project'))));
+}, () => run(async () => {
+  const project = await callEditor('get_project');
+  const g = await editorGuidelines(project.settings ? project.settings.guidelines_path : undefined);
+  // The user's guidelines first: they override the director defaults
+  return asText(g ? { user_guidelines: g, ...project } : project);
+}));
+
+server.registerTool('get_guidelines', {
+  title: 'Get the user\'s editing guidelines',
+  description:
+    'Returns the user\'s own instructions for editing their videos (.md files at the path saved in the editor\'s ' +
+    '"Claude guidelines" button). get_project already includes them as user_guidelines; follow them over the defaults.',
+  inputSchema: {},
+  annotations: { readOnlyHint: true },
+}, () => run(async () => asText((await editorGuidelines()) || { path: null, note: 'No guidelines path saved yet.' })));
+
+server.registerTool('set_guidelines_path', {
+  title: 'Save the path to the editing guidelines',
+  description:
+    'Saves (in the editor) the path of a .md file or a folder of .md files with how the user wants their videos ' +
+    'edited. Use it when the user tells you where their guidelines are. Pass an empty path to clear it.',
+  inputSchema: { path: z.string().describe('Absolute path of a .md file or a folder of .md files; "" clears it') },
+}, (args) => run(async () => {
+  if (args.path) {
+    const g = await readGuidelines(args.path);
+    if (g.error) throw new Error(`${g.path}: ${g.error}`);
+  }
+  const saved = await callEditor('set_guidelines_path', { path: args.path ? path.resolve(args.path) : '' });
+  return asText({ ...saved, preview: args.path ? await readGuidelines(args.path) : null });
+}));
 
 server.registerTool('get_status', {
   title: 'Bridge status',

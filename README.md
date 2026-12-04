@@ -93,6 +93,14 @@ The **Cursor** tab draws the pointer and the click marks over the video: *None*,
 Note that Chrome burns the real system cursor into tab recordings whenever the mouse moves, and no Chrome API can turn
 that off; keep the drawn cursor at least as large as the real one so it covers it.
 
+## Your guidelines for Claude
+
+Press **📋 Claude guidelines** in the editor toolbar and paste the path of a `.md` file, or of a folder of `.md`
+files, on your computer: how you want your videos edited — brand colours and fonts, tone of the copy, pacing, target
+length, formats, music, what to avoid. Claude receives them every time it opens the project (`get_project`) and
+follows them over its built-in defaults. You can also tell Claude where they are and it saves the path itself
+(`set_guidelines_path`). Without an editor setting, the `MCR_GUIDELINES` environment variable of the MCP server is used.
+
 ## Timeline, clips and media
 
 The final video is a **sequence of clips** on the video track of the timeline. A clip plays a stretch of one video

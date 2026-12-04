@@ -66,7 +66,7 @@ async function handleBridgeCall(ws, msg) {
         ? 'The editor has no video yet; open one with open_video (or ask the user to record or drop one).'
         : 'The editor is still loading the recording; try again in a moment.');
     }
-    if (exportBtn.disabled && !['get_project', 'get_status'].includes(msg.method)) {
+    if (exportBtn.disabled && !['get_project', 'get_status', 'get_settings'].includes(msg.method)) {
       throw new Error('An export is in progress; wait for it to finish.');
     }
     reply({ result: await handler(msg.params || {}) });
@@ -495,6 +495,8 @@ const BRIDGE_METHODS = {
   async get_project() {
     await imagesReady(); // names and sizes of the pictures come from the decoded assets
     return {
+      // The MCP server reads the guidelines from this path and adds them to the result
+      settings: { guidelines_path: await getGuidelinesPath() || null },
       recording: {
         duration_sec: round(sourceVideo.duration),
         width: sourceVideo.videoWidth,
@@ -857,6 +859,14 @@ const BRIDGE_METHODS = {
   async remove_audio_clip({ id }) {
     removeAudioClip(id);
     return { removed: id };
+  },
+
+  async get_settings() {
+    return { guidelines_path: await getGuidelinesPath() || null };
+  },
+
+  async set_guidelines_path({ path = '' }) {
+    return { guidelines_path: await setGuidelinesPath(path) || null };
   },
 
   async remove_media({ id }) {

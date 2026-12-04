@@ -44,12 +44,15 @@ console.log('web origin rejected (editor + proxy paths) ✓');
 
 const { ok, ws } = await open('chrome-extension://abcdefghijklmnop');
 assert.ok(ok);
+let guidelinesPath = null; // what the editor stores for the guidelines button
 ws.on('message', (data) => {
   const { id, method, params } = JSON.parse(data);
+  if (method === 'set_guidelines_path') guidelinesPath = params.path || null;
   const result = method === 'get_frame'
     ? { time_sec: params.time_sec, mime: 'image/jpeg', image: Buffer.from('fake').toString('base64') }
     : method === 'add_text' ? { id: 't1', ...params }
-    : method === 'get_project' ? { recording: { duration_sec: 12 }, events: [], texts: [] }
+    : method === 'get_project' ? { settings: { guidelines_path: guidelinesPath }, recording: { duration_sec: 12 }, events: [], texts: [] }
+    : method === 'get_settings' || method === 'set_guidelines_path' ? { guidelines_path: guidelinesPath }
     : null;
   ws.send(JSON.stringify(result ? { id, result } : { id, error: { message: `nope: ${method}` } }));
 });
@@ -58,6 +61,32 @@ await new Promise(r => setTimeout(r, 100));
 r = await client.callTool({ name: 'get_project', arguments: {} });
 assert.equal(JSON.parse(r.content[0].text).recording.duration_sec, 12);
 console.log('get_project ✓');
+
+// User guidelines: a folder of .md files saved in the editor reaches Claude with get_project
+{
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'mcr-guidelines-'));
+  await writeFile(join(dir, '01-brand.md'), '# Brand\nUse teal as the accent.');
+  await writeFile(join(dir, '02-pacing.md'), '# Pacing\nKeep videos under 30 s.');
+  await writeFile(join(dir, 'notes.png'), 'not text');
+  r = await client.callTool({ name: 'set_guidelines_path', arguments: { path: join(dir, 'missing') } });
+  assert.equal(r.isError, true);
+  r = await client.callTool({ name: 'set_guidelines_path', arguments: { path: dir } });
+  assert.equal(r.isError, undefined);
+  r = await client.callTool({ name: 'get_project', arguments: {} });
+  const g = JSON.parse(r.content[0].text).user_guidelines;
+  assert.deepEqual(g.files.map(f => f.file), ['01-brand.md', '02-pacing.md']);
+  assert.match(g.files[1].text, /under 30 s/);
+  r = await client.callTool({ name: 'get_guidelines', arguments: {} });
+  assert.equal(JSON.parse(r.content[0].text).files.length, 2);
+  await client.callTool({ name: 'set_guidelines_path', arguments: { path: '' } });
+  r = await client.callTool({ name: 'get_project', arguments: {} });
+  assert.equal(JSON.parse(r.content[0].text).user_guidelines, undefined);
+  await rm(dir, { recursive: true });
+  console.log('user guidelines (.md path) ✓');
+}
 
 r = await client.callTool({ name: 'get_frame', arguments: { time_sec: 3.5 } });
 assert.equal(r.content[0].type, 'image');

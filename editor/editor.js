@@ -1337,6 +1337,7 @@ document.addEventListener('DOMContentLoaded', () => loadData()
     setupClipPanel();
     setupMediaPanel();
     setupTimeline();
+    setupGuidelines();
     setupCursorPanel();
     setupSubtitlesPanel();
     setupVideo(blob);
