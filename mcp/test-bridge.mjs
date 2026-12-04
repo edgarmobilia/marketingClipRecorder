@@ -20,6 +20,7 @@ await client.connect(transport);
 const tools = (await client.listTools()).tools.map(t => t.name).sort();
 console.log('tools:', tools.join(', '));
 assert.ok(tools.includes('get_frame') && tools.includes('add_text'));
+assert.ok(tools.includes('get_waveform') && tools.includes('trim_clip'));
 
 // No editor yet → helpful error
 let r = await client.callTool({ name: 'get_project', arguments: {} });

@@ -263,6 +263,11 @@ function drawVideoTrack(row) {
       }
     }
     el.appendChild(strip);
+    // The clip's sound, so cuts can land on a pause
+    const wave = document.createElement('canvas');
+    wave.className = 'tl-clip-wave';
+    drawClipWave(wave, c, w, 22);
+    el.appendChild(wave);
     const vol = c.speed !== 1 || c.volume === 0 ? '🔇' : c.volume !== 1 ? `🔊${Math.round(c.volume * 100)}%` : '';
     const label = document.createElement('div');
     label.className = 'tl-clip-label';
@@ -746,6 +751,8 @@ function openClipMenu(e, c) {
   const items = [
     ['✂ Split here', () => splitClipAt(atMs)],
     ['✂ Split at playhead (S)', () => splitClipAt(playheadMs)],
+    ['⇤ Delete before the playhead (Q)', () => trimAtPlayhead('start')],
+    ['⇥ Delete after the playhead (W)', () => trimAtPlayhead('end')],
     ['⧉ Duplicate (Ctrl+D)', () => duplicateClip(c.id)],
     [c.volume === 0 ? '🔊 Unmute' : '🔇 Mute', () => updateClip(c.id, { volume: c.volume === 0 ? 1 : 0 })],
     ...(clips.indexOf(c) > 0 ? [['✨ Transition from the previous clip…', () => openTransitionMenu(e, c)]] : []),
@@ -787,6 +794,8 @@ function openAudioMenu(e, a) {
   renderAudioPanel();
   showMenu(e, [
     ['✂ Split here', () => splitAudioClipAt(a.id, atMs)],
+    ['⇤ Delete before the playhead (Q)', () => trimAudioClipAt(a.id, playheadMs, 'start')],
+    ['⇥ Delete after the playhead (W)', () => trimAudioClipAt(a.id, playheadMs, 'end')],
     ['⧉ Duplicate', () => duplicateAudioClip(a.id)],
     [a.volume === 0 ? '🔊 Unmute' : '🔇 Mute', () => updateAudioClip(a.id, { volume: a.volume === 0 ? 1 : 0 })],
     null,
@@ -891,6 +900,8 @@ function timelineKeydown(e) {
   const frame = 1000 / 30;
   const run = fn => { e.preventDefault(); try { fn(); } catch (err) { flashTimelineHint(err.message); } };
   if (!mod && key === 's') run(splitAtPlayhead);
+  else if (!mod && key === 'q') run(() => trimAtPlayhead('start'));
+  else if (!mod && key === 'w') run(() => trimAtPlayhead('end'));
   else if (!mod && (e.key === 'Delete' || e.key === 'Backspace')) run(deleteSelection);
   else if (mod && key === 'd') run(duplicateSelection);
   else if (e.key === 'ArrowLeft') run(() => seekTo(Math.max(0, playheadMs - (e.shiftKey ? 1000 : frame)) / 1000));
@@ -910,6 +921,18 @@ function splitAtPlayhead() {
   return splitClipAt(playheadMs);
 }
 
+// Q / W / ⇤ ⇥: delete the part of the clip (or of the selected sound) before /
+// after the playhead. Trimming the start pulls what follows back, so the
+// playhead lands on the new cut
+function trimAtPlayhead(side) {
+  const a = targetAudio();
+  if (a && playheadMs > a.start && playheadMs < a.start + audioClipLen(a)) return trimAudioClipAt(a.id, playheadMs, side);
+  const r = trimClipAt(playheadMs, side);
+  flashTimelineHint(`Deleted ${(r.removedMs / 1000).toFixed(2)} s ${side === 'start' ? 'before' : 'after'} the playhead`);
+  if (side === 'start') seekTo(r.at / 1000);
+  return r;
+}
+
 function duplicateSelection() {
   const a = targetAudio();
   if (a) return duplicateAudioClip(a.id);
@@ -921,6 +944,12 @@ function setupTimeline() {
   // Toolbar
   const guarded = fn => () => { try { fn(); } catch (err) { flashTimelineHint(err.message); } };
   document.getElementById('tlSplit').addEventListener('click', guarded(splitAtPlayhead));
+  // Buttons that ride on the playhead
+  for (const [id, fn] of [['phTrimStart', () => trimAtPlayhead('start')], ['phSplit', splitAtPlayhead], ['phTrimEnd', () => trimAtPlayhead('end')]]) {
+    const b = document.getElementById(id);
+    b.addEventListener('pointerdown', e => e.stopPropagation());
+    b.addEventListener('click', e => { e.stopPropagation(); guarded(fn)(); });
+  }
   document.getElementById('tlDelete').addEventListener('click', deleteSelection);
   document.getElementById('tlDuplicate').addEventListener('click', guarded(duplicateSelection));
   const speedEl = document.getElementById('tlSpeed');

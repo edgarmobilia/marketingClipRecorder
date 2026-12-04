@@ -106,6 +106,27 @@ function audioClipGain(a, localMs) {
   return g;
 }
 
+// Trims a sound at program time pMs: 'start' drops what plays before pMs (the
+// sound then starts there), 'end' what plays after it
+function trimAudioClipAt(id, pMs, side) {
+  const a = audioClipById(id);
+  if (!a) throw new Error(`No sound clip with id "${id}"`);
+  const local = Math.round(pMs - a.start);
+  if (local < MIN_AUDIO_MS || audioClipLen(a) - local < MIN_AUDIO_MS) throw new Error('Move the playhead inside the sound to trim it');
+  pushHistory();
+  if (side === 'start') {
+    a.start += local;
+    a.in += local;
+    a.fadeIn = 0;
+  } else {
+    a.out = a.in + local;
+    a.fadeOut = 0;
+  }
+  normalizeAudioClip(a);
+  projectChanged();
+  return a;
+}
+
 // --- Waveforms ---
 
 const PEAKS_PER_SEC = 50;

@@ -1195,12 +1195,35 @@ body.ready.dropping::after { content: 'Drop to import into the media bin (or ont
   pointer-events: none;
   z-index: 8;
 }
-.tl-playhead i {
+.tl-ph-tools {
   position: absolute;
-  top: 0; left: -5px;
-  width: 12px; height: 12px;
-  background: #ff4d4d;
-  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+  top: 1px; left: -32px;
+  display: flex;
+  gap: 1px;
+  pointer-events: auto;
+}
+.tl-ph-tools button {
+  width: 21px; height: 21px;
+  padding: 0;
+  border: 1px solid #ff4d4d;
+  border-radius: 4px;
+  background: #2a1416;
+  color: #ffd6d6;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tl-ph-tools button.split { background: #ff4d4d; color: #fff; }
+.tl-ph-tools button:hover { background: #ff6b6b; color: #fff; }
+.tl-ph-tools button:focus-visible { outline: 2px solid #7aa2ff; outline-offset: 1px; }
+.tl-clip-wave {
+  position: absolute;
+  left: 0; bottom: 0;
+  height: 40%;
+  pointer-events: none;
+  background: rgba(8, 12, 18, 0.72);
+  border-top: 1px solid rgba(255,255,255,0.12);
 }
 .tl-snapline, .tl-dropmarker {
   position: absolute;

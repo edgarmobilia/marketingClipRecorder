@@ -352,6 +352,9 @@ PACING (most important)
   action. Over-accelerated demos feel rushed; cutting dead time beats speeding everything up.
 - Aim for a tight final length (often 20–60 s). Keep ~0.3–0.6 s of context around actions.
 - Typing long text: speed up 1.5–2× after the first word or two.
+- Footage with speech: you cannot hear it, so LOOK at it — get_waveform shows the loudness with every pause
+  (exact times). Put every cut inside a pause, ~0.1–0.15 s from the words, never mid-word; zoom in (4–10 s
+  window) to place it precisely, and check again with get_waveform after cutting. Trim with trim_clip / split_clip.
 
 ZOOM & CAMERA (taste)
 - Auto zoom (element-sized) is on by default and usually right; only override zoom_level when a frame proves it wrong.
@@ -470,7 +473,7 @@ Everything is data: never edit the editor's source code to change a look. If som
 tools, say what is missing.
 `.trim();
 
-const server = new McpServer({ name: 'clip-editor', version: '1.4.0' }, { instructions: DIRECTOR_GUIDE });
+const server = new McpServer({ name: 'clip-editor', version: '1.5.0' }, { instructions: DIRECTOR_GUIDE });
 
 const STYLE_HELP =
   'Styles are layout presets with a sober default look: "title" (statement on a solid dark card, left-aligned ' +
@@ -1028,6 +1031,39 @@ server.registerTool('split_clip', {
   inputSchema: { at_sec: z.number().min(0) },
 }, (args) => run(async () => asText(await callEditor('split_clip', args))));
 
+server.registerTool('trim_clip', {
+  title: 'Delete before / after a point',
+  description:
+    'Ripple-trims the clip playing at at_sec (PROGRAM time): side "start" deletes the part of that clip BEFORE ' +
+    'at_sec (everything after moves up, so the cut is then at the start of the clip), "end" deletes the part AFTER it. ' +
+    'Same as the ⇤ / ⇥ buttons on the playhead. To remove a pause in the middle of a clip: split_clip at ' +
+    'its end, then trim_clip side "end" at its start (or use add_segment speed 0 on the source range). Undoable.',
+  inputSchema: { at_sec: z.number().min(0), side: z.enum(['start', 'end']) },
+}, (args) => run(async () => asText(await callEditor('trim_clip', args))));
+
+server.registerTool('get_waveform', {
+  title: 'See the sound (loudness graph)',
+  description:
+    'Claude cannot hear, so this draws the soundtrack: a loudness bar graph (dBFS, 10 ms resolution) with a time ' +
+    'grid, pauses shaded red with their length, and clip boundaries marked — plus the numbers: pauses and sounds ' +
+    'with exact start/end (and, in program time, clip_id + source times ready for update_clip / split_clip / ' +
+    'trim_clip). Use it to cut on the silence between sentences instead of mid-word, to find dead air, a cough ' +
+    'or a click, and to check the levels after an edit. Zoom in for precise cuts: a 4–10 s window shows each ' +
+    'syllable; the whole video shows the shape. Cut ~0.1–0.15 s inside a pause, never at its very edge, so words ' +
+    'are not clipped. Music / sound-effect clips are listed but not drawn. timebase "program" (default): the final ' +
+    'video (audio of its clips); "source": a file (media_id, default the recording), with the parts not in the video greyed.',
+  inputSchema: {
+    start_sec: z.number().min(0).optional().describe('Default 0'),
+    end_sec: z.number().min(0).optional().describe('Default: the end'),
+    timebase: z.enum(['program', 'source']).optional().describe('Default "program"'),
+    media_id: z.string().optional().describe('With timebase source: which file (default the recording)'),
+    silence_db: z.number().min(-80).max(-10).optional().describe('Pause threshold in dBFS; default: automatic from the noise floor'),
+    min_pause_sec: z.number().min(0.05).max(5).optional().describe('Shortest pause reported, default 0.25'),
+  },
+  annotations: { readOnlyHint: true },
+}, (args) => run(async () => asImage(await callEditor('get_waveform', args),
+  'Loudness over time. Pauses (red) and sounds are listed below with exact times.')));
+
 server.registerTool('move_clip', {
   title: 'Reorder a clip',
   description: 'Moves a clip to another position (0 = first) on the video track. Undoable.',
@@ -1162,7 +1198,7 @@ server.registerTool('get_audio', {
   title: 'Listen to the audio',
   description:
     'Returns a stretch of the soundtrack as audio (16 kHz mono WAV) for models that can listen. Claude cannot ' +
-    'hear audio — use transcribe instead. Max 120 s per call.',
+    'hear audio — use get_waveform (see the sound) or transcribe (the words) instead. Max 120 s per call.',
   inputSchema: {
     start_sec: z.number().min(0).optional().describe('Default 0'),
     end_sec: z.number().min(0).optional().describe('Default start + 120 s'),

@@ -135,6 +135,11 @@ slider, or **Fit**). The **+** on each row adds one at the playhead.
   *+ At playhead*.
 - **Cut**: put the playhead where you want and press **S** (or *✂ Split*), select the piece and press **Delete**.
   Drag a clip's left or right edge to trim it; the clips after it move up.
+- **Cut at the playhead**: the playhead carries three buttons — **⇤** deletes the part of the clip *before* it
+  (**Q**), **✂** splits there (**S**), **⇥** deletes the part *after* it (**W**). With a sound selected on the audio
+  row they act on that sound.
+- **See the sound**: every clip shows its audio as a strip of bars along its bottom edge, so you can put a cut in the
+  gap between two sentences.
 - **Reorder**: drag a clip along the track; a blue line shows where it will land.
 - **Speed and volume**: the *Speed* list and the volume slider in the timeline toolbar act on the selected clip (or
   the one under the playhead); the **Clips** tab has the same controls per clip. Sped-up or slowed-down clips are
@@ -145,6 +150,10 @@ slider, or **Fit**). The **+** on each row adds one at the playhead.
 - Bars on the other rows move by dragging them and change length by dragging their edges. On the Camera row, drag a
   zoom to shift it, its edges to change the zoom-in / zoom-out time, its dot to move the click; double-click turns it
   on or off.
+
+- **Claude and the sound**: Claude cannot hear, so `get_waveform` gives it a loudness graph (10 ms resolution, time
+  grid, clip boundaries) with every pause shaded and listed with exact times. It uses it to cut inside pauses instead
+  of mid-word, and `trim_clip` does the same as the ⇤ / ⇥ buttons.
 
 - **Transitions**: hover a cut on the video track and press its **+** for a cross-fade, then click the block to pick
   another look — *Cross-fade*, *Dip to black*, *Flash*, *Push* left / right / up, *Wipe*, *Zoom through*, *Blur* —

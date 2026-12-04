@@ -895,6 +895,24 @@ const BRIDGE_METHODS = {
     return { new_clip: serializeClip(clipLayout().find(l => l.clip === right)), timeline: serializeTimeline() };
   },
 
+  async trim_clip({ at_sec, side }) {
+    const r = trimClipAt(at_sec * 1000, side);
+    return {
+      clip: serializeClip(clipLayout().find(l => l.clip === r.clip)), removed_sec: round(r.removedMs / 1000),
+      cut_now_at_sec: round(r.at / 1000), timeline: serializeTimeline(),
+    };
+  },
+
+  async get_waveform({ start_sec, end_sec, timebase = 'program', media_id, silence_db, min_pause_sec }) {
+    setClaudeStatus('busy', 'Claude: looking at the sound…');
+    return waveformReport({
+      timebase, mediaId: mediaParam(media_id),
+      startMs: start_sec === undefined ? undefined : start_sec * 1000,
+      endMs: end_sec === undefined ? undefined : end_sec * 1000,
+      thresholdDb: silence_db, minPauseMs: min_pause_sec === undefined ? undefined : min_pause_sec * 1000,
+    });
+  },
+
   async remove_clip({ id }) {
     removeClip(id);
     return { removed: id, timeline: serializeTimeline() };

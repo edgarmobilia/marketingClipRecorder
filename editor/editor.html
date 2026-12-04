@@ -242,7 +242,7 @@
       </div>
     </div>
     <div class="tl-shortcuts" id="tlShortcuts" hidden>
-      <b>Space</b> play/pause · <b>S</b> split · <b>Delete</b> delete selection · <b>Ctrl+D</b> duplicate ·
+      <b>Space</b> play/pause · <b>S</b> split · <b>Q</b> / <b>W</b> delete before / after the playhead · <b>Delete</b> delete selection · <b>Ctrl+D</b> duplicate ·
       <b>← →</b> one frame (Shift: 1 s) · <b>Home/End</b> start/end · <b>+ −</b> zoom · <b>0</b> fit ·
       <b>Ctrl+Z</b> undo · <b>Ctrl+Shift+Z</b> redo · <b>Ctrl+wheel</b> zoom · right-click a clip for more
     </div>
@@ -252,7 +252,13 @@
         <div class="tl-content" id="timeline">
           <div class="tl-ruler" id="tlRuler" title="Click or drag to move the playhead"></div>
           <div class="tl-tracks" id="tlTracks"></div>
-          <div class="tl-playhead" id="tlPlayhead"><i></i></div>
+          <div class="tl-playhead" id="tlPlayhead">
+            <div class="tl-ph-tools" role="toolbar" aria-label="Cut at the playhead">
+              <button id="phTrimStart" title="Trim start: delete the clip before the playhead (Q)" aria-label="Delete the part of the clip before the playhead">⇤</button>
+              <button id="phSplit" class="split" title="Split the clip at the playhead (S)" aria-label="Split at the playhead">✂</button>
+              <button id="phTrimEnd" title="Trim end: delete the clip after the playhead (W)" aria-label="Delete the part of the clip after the playhead">⇥</button>
+            </div>
+          </div>
           <div class="tl-snapline" id="tlSnapLine" hidden></div>
           <div class="tl-dropmarker" id="tlDropMarker" hidden></div>
         </div>
@@ -284,6 +290,7 @@
   <script src="fxrender.js"></script>
   <script src="synth.js"></script>
   <script src="audiotrack.js"></script>
+  <script src="waveform.js"></script>
   <script src="segments.js"></script>
   <script src="media.js"></script>
   <script src="timeline.js"></script>

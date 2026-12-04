@@ -486,6 +486,27 @@ function splitClipAt(pMs) {
   return right;
 }
 
+// Ripple trim at program time pMs: side 'start' drops the clip's part before
+// pMs (what follows moves up), 'end' drops the part after it. Returns
+// { clip, removedMs, at } — at: program time where the cut now sits
+function trimClipAt(pMs, side) {
+  if (side !== 'start' && side !== 'end') throw new Error('side must be "start" or "end"');
+  const loc = locate(pMs);
+  if (!loc) throw new Error('The timeline is empty');
+  const c = loc.clip;
+  const at = Math.round(c.in + (pMs - loc.start) * c.speed);
+  if (at - c.in < MIN_CLIP_MS || c.out - at < MIN_CLIP_MS) {
+    throw new Error('Move the playhead inside a clip (not on its edge) to trim it');
+  }
+  pushHistory();
+  const removedMs = side === 'start' ? (at - c.in) / c.speed : (c.out - at) / c.speed;
+  if (side === 'start') c.in = at; else c.out = at;
+  normalizeClip(c);
+  selectedClipId = c.id;
+  projectChanged();
+  return { clip: c, removedMs, at: side === 'start' ? clipStartMs(c) : clipStartMs(c) + clipLen(c) };
+}
+
 function updateClip(id, patch) {
   const c = clipById(id);
   if (!c) throw new Error(`No clip with id "${id}"`);
