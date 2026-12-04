@@ -131,13 +131,15 @@ async function addImage(params = {}) {
     if (params.asset) await loadImageAsset(params.asset);
     if (!imageAssets.has(params.asset)) throw new Error(`No image asset "${params.asset}"`);
   }
-  const nowMs = Math.round((sourceVideo.currentTime || 0) * 1000);
-  const durMs = (sourceVideo.duration || 0) * 1000;
-  const start = params.start ?? nowMs;
+  const now = playheadAnchor();
+  const mediaId = params.mediaId || (params.start === undefined ? now.mediaId : MAIN_MEDIA);
+  const durMs = mediaDurationMs(mediaId);
+  const start = params.start ?? now.srcMs;
   pushHistory();
   const im = normalizeImage({
     end: Math.min(durMs || start + 3000, start + 3000),
     ...stripUndefined(params),
+    mediaId,
     start,
     id: `i${nextImageId++}`,
   });
@@ -201,7 +203,7 @@ function imageRect(im, view) {
 
 function drawImages(c, tMs, view) {
   for (const im of images) {
-    if (tMs < im.start || tMs > im.end) continue;
+    if (tMs < im.start || tMs > im.end || !onFrameMedia(im)) continue;
     drawImageOverlay(c, im, tMs, view);
   }
 }
@@ -306,7 +308,7 @@ function setupImagesPanel() {
 function selectImage(id, seek = true) {
   selectedImageId = id;
   const im = images.find(i => i.id === id);
-  if (im && seek) seekTo(Math.min(im.end, im.start + 450) / 1000);
+  if (im && seek) seekToSource(itemMedia(im), Math.min(im.end, im.start + 450));
   renderImageList();
   renderTextMarkers();
   previewCanvas.classList.toggle('placing', activeTab === 'images' && !!selectedImageId);
@@ -435,38 +437,6 @@ function bindImageEditor(item, im) {
   $('.i-start').addEventListener('change', e => updateImage(im.id, { start: parseFloat(e.target.value) * 1000 }));
   $('.i-end').addEventListener('change', e => updateImage(im.id, { end: parseFloat(e.target.value) * 1000 }));
   $('.i-delete').addEventListener('click', () => removeImage(im.id));
-}
-
-function startImageBarDrag(e, im) {
-  e.stopPropagation();
-  e.preventDefault();
-  pushHistory();
-  switchTab('images');
-  selectImage(im.id, false);
-
-  const startX = e.clientX;
-  const origStart = im.start, len = im.end - im.start;
-  const total = sourceVideo.duration * 1000;
-  const width = timeline.getBoundingClientRect().width;
-  let moved = false;
-
-  const onMove = (ev) => {
-    moved = true;
-    const dt = ((ev.clientX - startX) / width) * total;
-    im.start = Math.round(Math.max(0, Math.min(total - len, origStart + dt)));
-    im.end = im.start + len;
-    renderTextMarkers();
-    if (sourceVideo.paused) seekTo((im.start + Math.min(450, len / 2)) / 1000);
-  };
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
-    if (!moved) { undoStack.pop(); seekTo((im.start + Math.min(450, len / 2)) / 1000); }
-    renderImageList();
-    saveProject();
-  };
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
 }
 
 // Drag the selected overlay image on the preview (moves its centre)

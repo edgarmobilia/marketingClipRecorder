@@ -93,10 +93,35 @@ The **Cursor** tab draws the pointer and the click marks over the video: *None*,
 Note that Chrome burns the real system cursor into tab recordings whenever the mouse moves, and no Chrome API can turn
 that off; keep the drawn cursor at least as large as the real one so it covers it.
 
-The **Cuts** tab removes or fast-forwards boring stretches (waiting, loading): **Cut here**, **Speed up here**
-(2–16×, with a small ⏩ badge in the video), or **Speed up idle parts automatically**, which finds stretches with no
-clicks, typing or cursor movement. Drag a band or its edges on the timeline to adjust it; the final length is shown
-next to the time. Zooms and texts stay in sync.
+## Timeline, clips and media
+
+The final video is a **sequence of clips** on the video track of the timeline. A clip plays a stretch of one video
+— the recording or any video imported into the **Media** tab — at its own speed and volume. Claude and you edit the
+same timeline: Claude through its tools, you by hand.
+
+The timeline has one row per kind of thing — **Text**, **Images**, **Subtitles**, **Camera** (zooms and director
+shots) and **Video** — with a ruler, a playhead, a filmstrip on every clip and a zoom control (Ctrl + wheel, the
+slider, or **Fit**). The **+** on each row adds one at the playhead.
+
+- **Import videos**: *Media → Import videos…*, or drop files on the editor (they go to the bin) or straight onto the
+  timeline (they are inserted where you drop them). Drag a media card onto the video track, or use *+ End* /
+  *+ At playhead*.
+- **Cut**: put the playhead where you want and press **S** (or *✂ Split*), select the piece and press **Delete**.
+  Drag a clip's left or right edge to trim it; the clips after it move up.
+- **Reorder**: drag a clip along the track; a blue line shows where it will land.
+- **Speed and volume**: the *Speed* list and the volume slider in the timeline toolbar act on the selected clip (or
+  the one under the playhead); the **Clips** tab has the same controls per clip. Sped-up or slowed-down clips are
+  silent; volume goes up to 200 %.
+- **Right-click** a clip for split here, duplicate, mute, speed and delete. **Snap** makes edges stick to the
+  playhead and to other clips. **?** lists the keyboard shortcuts (Space, S, Delete, Ctrl+D, ← →, Home/End, + −, 0,
+  Ctrl+Z / Ctrl+Shift+Z).
+- Bars on the other rows move by dragging them and change length by dragging their edges. On the Camera row, drag a
+  zoom to shift it, its edges to change the zoom-in / zoom-out time, its dot to move the click; double-click turns it
+  on or off.
+
+Texts, images, subtitles and zooms stay glued to the footage they were added on: trimming, splitting, reordering or
+speeding up clips keeps them in sync. **Speed up idle parts automatically** (Clips tab) finds stretches with no
+clicks, typing or cursor movement and plays them at 8×.
 
 The **Subs** tab holds the subtitle track: timed cues with one look — *Box* (light text on a translucent dark box),
 *Clean* (white text with an outline) or *Social* (big bold text with the spoken word highlighted, TikTok style). They

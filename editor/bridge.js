@@ -113,6 +113,7 @@ function serializeText(o) {
     text: o.text,
     start_sec: round(o.start / 1000),
     end_sec: round(o.end / 1000),
+    ...mediaField(o),
     style: o.style,
     x: round(o.x), y: round(o.y),
     ...(o.style === 'highlight' && { w: round(o.w), h: round(o.h) }),
@@ -203,13 +204,43 @@ function serializeCursor() {
   };
 }
 
-function serializeSegment(sg) {
+// Times of texts, images, subtitles and events are in the *source* time of
+// the footage they belong to; media_id is only listed when it isn't the recording
+const mediaField = o => (itemMedia(o) !== MAIN_MEDIA ? { media_id: itemMedia(o) } : {});
+
+function serializeClip(l) {
+  const c = l.clip;
   return {
-    id: sg.id,
-    start_sec: round(sg.start / 1000),
-    end_sec: round(sg.end / 1000),
-    speed: sg.speed,
-    kind: sg.speed === 0 ? 'cut' : sg.speed < 1 ? 'slow-motion' : 'speed-up',
+    id: c.id,
+    index: l.index,
+    media_id: c.mediaId,
+    media_name: mediaName(c.mediaId),
+    in_sec: round(c.in / 1000),
+    out_sec: round(c.out / 1000),
+    speed: c.speed,
+    volume: c.volume,
+    start_sec: round(l.start / 1000),   // where it plays in the final video
+    end_sec: round(l.end / 1000),
+  };
+}
+
+function serializeMedia(m) {
+  return {
+    id: m.id,
+    name: m.name,
+    duration_sec: round((m.durationMs || 0) / 1000),
+    width: m.width, height: m.height,
+    has_audio: m.hasAudio !== false,
+    clips_on_timeline: clips.filter(c => c.mediaId === m.id).length,
+  };
+}
+
+function serializeTimeline() {
+  return {
+    duration_sec: round(programDurationMs() / 1000),
+    clips: clipLayout().map(serializeClip),
+    // Stretches of the recording that are not in the final video
+    cuts: cutRanges(MAIN_MEDIA).map(r => ({ start_sec: round(r.start / 1000), end_sec: round(r.end / 1000) })),
   };
 }
 
@@ -223,7 +254,7 @@ function serializeSubtitles() {
       highlight: subtitleLook().highlight, max_width: st.maxWidth,
     },
     cues: subtitles.map(c => ({
-      id: c.id, start_sec: round(c.start / 1000), end_sec: round(c.end / 1000), text: c.text,
+      id: c.id, start_sec: round(c.start / 1000), end_sec: round(c.end / 1000), text: c.text, ...mediaField(c),
       ...(c.words && { word_timed: c.words.length === splitWords(c.text).length }),
     })),
   };
@@ -238,6 +269,7 @@ function serializeImage(im) {
     name: a ? a.name : null,
     start_sec: round(im.start / 1000),
     end_sec: round(im.end / 1000),
+    ...mediaField(im),
     mode: im.mode,
     ...(full ? { fit: im.fit, ...(im.fit === 'contain' && { background: im.background }), ken_burns: im.kenBurns }
       : { x: round(im.x), y: round(im.y), w: round(im.w), anchor: im.anchor,
@@ -266,6 +298,7 @@ function imageParams(p) {
   return stripUndefined({
     asset: p.asset_id,
     start: secToMs(p.start_sec), end: secToMs(p.end_sec),
+    mediaId: mediaParam(p.media_id),
     mode: p.mode, fit: p.fit, background: p.background,
     x: p.x, y: p.y, w: p.w, anchor: p.anchor,
     animation: p.animation, kenBurns: p.ken_burns,
@@ -303,6 +336,7 @@ function textParams(p) {
     text: p.text,
     start: p.start_sec !== undefined ? p.start_sec * 1000 : undefined,
     end: p.end_sec !== undefined ? p.end_sec * 1000 : undefined,
+    mediaId: mediaParam(p.media_id),
     style: p.style,
     x: p.x, y: p.y, w: p.w, h: p.h,
     anchor: p.anchor,
@@ -325,37 +359,45 @@ const PRESENT_WAIT_VISIBLE_MS = 120;
 const PRESENT_WAIT_HIDDEN_MS = 400;
 
 // Resolves when the next video frame is presented; cancel() stops waiting
-function nextPresentedFrame() {
+function nextPresentedFrame(el = sourceVideo) {
   let handle = null;
   const promise = new Promise((resolve) => {
-    if (typeof sourceVideo.requestVideoFrameCallback === 'function') {
-      handle = sourceVideo.requestVideoFrameCallback(() => resolve(true));
+    if (typeof el.requestVideoFrameCallback === 'function') {
+      handle = el.requestVideoFrameCallback(() => resolve(true));
     }
   });
-  return { promise, cancel: () => { if (handle !== null) sourceVideo.cancelVideoFrameCallback(handle); } };
+  return { promise, cancel: () => { if (handle !== null) el.cancelVideoFrameCallback(handle); } };
 }
 
-async function seekExact(timeSec) {
+function mediaParam(id) {
+  if (id === undefined || id === null) return undefined;
+  if (!mediaById(id)) throw new Error(`No media with id "${id}"; see get_timeline / get_project media`);
+  return id;
+}
+
+// el: the media element to position exactly at timeSec
+async function seekExact(timeSec, el = sourceVideo) {
   stopPlaybackLoop();
-  if (!sourceVideo.paused) sourceVideo.pause();
+  if (isSequencePlaying()) pauseSequence();
+  for (const v of [sourceVideo, ...mediaEls.values()]) if (!v.paused) v.pause();
   isPlaying = false;
   playPauseBtn.textContent = '▶';
-  const t = Math.max(0, Math.min(timeSec, sourceVideo.duration || 0));
-  if (Math.abs(sourceVideo.currentTime - t) < 0.001 && sourceVideo.readyState >= 2) return;
+  const t = Math.max(0, Math.min(timeSec, el.duration || 0));
+  if (Math.abs(el.currentTime - t) < 0.001 && el.readyState >= 2) return;
 
   const deadline = Date.now() + SEEK_TIMEOUT_MS;
   const left = () => Math.max(0, deadline - Date.now());
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const seekTo = () => Promise.race([
     new Promise(r => {
-      sourceVideo.addEventListener('seeked', r, { once: true });
-      sourceVideo.currentTime = t;
+      el.addEventListener('seeked', r, { once: true });
+      el.currentTime = t;
     }),
     sleep(left()),
   ]);
 
   // Armed before the seek: a paused video only presents a frame because of it
-  const presented = nextPresentedFrame();
+  const presented = nextPresentedFrame(el);
   try {
     await seekTo();
     const wait = document.hidden ? PRESENT_WAIT_HIDDEN_MS : PRESENT_WAIT_VISIBLE_MS;
@@ -372,13 +414,44 @@ async function seekExact(timeSec) {
   }
 }
 
+// Where a requested time points. timebase 'source' (default): time_sec is in
+// the recording (or media_id's file), as events, texts and analyze_video use;
+// 'program': time_sec is in the final video (after cuts, reordering, speed)
+function resolveTime(timeSec, { timebase = 'source', mediaId } = {}) {
+  if (timebase === 'program') {
+    const loc = locate(timeSec * 1000);
+    if (!loc) throw new Error('The timeline is empty');
+    return { mediaId: loc.mediaId, srcMs: loc.srcMs, clip: loc.clip, programMs: timeSec * 1000 };
+  }
+  const id = mediaParam(mediaId) || MAIN_MEDIA;
+  const srcMs = Math.max(0, Math.min(timeSec * 1000, mediaDurationMs(id)));
+  const programMs = toProgramMs(id, srcMs);
+  const clip = programMs !== null ? locate(programMs).clip : null;
+  return { mediaId: id, srcMs, clip, programMs };
+}
+
 // safeZones: overlay the TikTok / Reels UI area so a layout can be checked
-async function renderAt(timeSec, rendered, safeZones = false) {
+async function renderAt(timeSec, rendered, safeZones = false, where = {}) {
   await Promise.all([fontsReady(), imagesReady()]);
-  await seekExact(timeSec);
-  renderFrame(sourceVideo.currentTime, { raw: !rendered, guides: rendered && safeZones ? 'always' : false });
-  updateTimeDisplay(sourceVideo.currentTime);
-  updateTimelineProgress(sourceVideo.currentTime);
+  const at = resolveTime(timeSec, where);
+  const el = mediaEl(at.mediaId);
+  await seekExact(at.srcMs / 1000, el);
+  at.srcMs = el.currentTime * 1000;
+  drawFrameAt(at, { raw: !rendered, guides: rendered && safeZones ? 'always' : false });
+  // The human's playhead follows what Claude looks at
+  playheadMs = at.programMs ?? toProgramMsNear(at.mediaId, at.srcMs);
+  updateTimeDisplay(playheadMs / 1000);
+  updateTimelineProgress();
+  return at;
+}
+
+function frameInfo(at) {
+  return {
+    time_sec: round(at.srcMs / 1000),
+    ...(at.mediaId !== MAIN_MEDIA && { media_id: at.mediaId }),
+    program_time_sec: at.programMs === null || at.programMs === undefined ? null : round(at.programMs / 1000),
+    ...((at.programMs === null || at.programMs === undefined) && { note: 'This moment is not in the final video (cut).' }),
+  };
 }
 
 function canvasToJpeg(canvas, quality = 0.85) {
@@ -411,13 +484,15 @@ const BRIDGE_METHODS = {
         // Fractions of the output frame covered by the TikTok / Reels UI;
         // keep texts and key UI out of them (null = format has none)
         safe_zone: safeZone(),
-        current_time_sec: round(sourceVideo.currentTime),
+        current_time_sec: round(playheadAnchor().srcMs / 1000),
+        playhead_program_sec: round(playheadMs / 1000),
         cursor_samples: moves.length,
         // Opened with "Open video" (an already edited video): no clicks / cursor track
         imported: !clicks.length && !moves.length,
-        output_duration_sec: round(outputDurationMs() / 1000),
+        output_duration_sec: round(programDurationMs() / 1000),
       },
-      segments: segments.map(serializeSegment),
+      media: mediaList.map(serializeMedia),
+      timeline: serializeTimeline(),
       cursor: serializeCursor(),
       camera: serializeCamera(),
       shots: shots.map(serializeShot),
@@ -436,13 +511,15 @@ const BRIDGE_METHODS = {
     };
   },
 
-  async get_frame({ time_sec = sourceVideo.currentTime, rendered = true, max_width = 1280, safe_zones = false }) {
-    await renderAt(time_sec, rendered, safe_zones);
-    return { time_sec: round(sourceVideo.currentTime), mime: 'image/jpeg', image: canvasToJpeg(scaledCopy(max_width)) };
+  async get_frame({ time_sec, rendered = true, max_width = 1280, safe_zones = false, timebase = 'source', media_id }) {
+    if (time_sec === undefined) { time_sec = playheadMs / 1000; timebase = 'program'; }
+    const at = await renderAt(time_sec, rendered, safe_zones, { timebase, mediaId: media_id });
+    return { ...frameInfo(at), mime: 'image/jpeg', image: canvasToJpeg(scaledCopy(max_width)) };
   },
 
-  async get_contact_sheet({ times, count = 12, columns = 4, rendered = true, thumb_width = 480, safe_zones = false }) {
-    const dur = sourceVideo.duration;
+  async get_contact_sheet({ times, count = 12, columns = 4, rendered = true, thumb_width = 480, safe_zones = false, timebase = 'source', media_id }) {
+    const where = { timebase, mediaId: media_id };
+    const dur = timebase === 'program' ? programDurationMs() / 1000 : mediaDurationMs(mediaParam(media_id) || MAIN_MEDIA) / 1000;
     if (!Array.isArray(times) || !times.length) {
       const n = Math.max(1, Math.min(48, count));
       times = Array.from({ length: n }, (_, i) => (dur * (i + 0.5)) / n);
@@ -465,18 +542,18 @@ const BRIDGE_METHODS = {
     g.imageSmoothingQuality = 'high';
 
     for (let i = 0; i < times.length; i++) {
-      await renderAt(times[i], rendered, safe_zones);
+      await renderAt(times[i], rendered, safe_zones, where);
       const x = (i % cols) * tw, y = Math.floor(i / cols) * (th + labelH);
       g.drawImage(previewCanvas, x, y + labelH, tw, th);
       g.fillStyle = '#ddd';
       g.fillText(`#${i + 1}  ${fmtTime(times[i])}  (${round(times[i], 2)}s)`, x + 8, y + labelH / 2);
     }
-    return { times_sec: times.map(t => round(t, 2)), mime: 'image/jpeg', image: canvasToJpeg(sheet, 0.8) };
+    return { timebase, times_sec: times.map(t => round(t, 2)), mime: 'image/jpeg', image: canvasToJpeg(sheet, 0.8) };
   },
 
-  async seek({ time_sec }) {
-    await renderAt(time_sec, true);
-    return { time_sec: round(sourceVideo.currentTime) };
+  async seek({ time_sec, timebase = 'source', media_id }) {
+    const at = await renderAt(time_sec, true, false, { timebase, mediaId: media_id });
+    return frameInfo(at);
   },
 
   async update_events({ updates = [] }) {
@@ -592,7 +669,7 @@ const BRIDGE_METHODS = {
   async add_text(params) {
     const o = addText(textParams(params));
     switchTab('texts');
-    await renderAt(Math.min(o.end, o.start + 500) / 1000, true);
+    await renderAt(Math.min(o.end, o.start + 500) / 1000, true, false, { mediaId: itemMedia(o) });
     return serializeText(o);
   },
 
@@ -623,7 +700,7 @@ const BRIDGE_METHODS = {
     }
     const im = await addImage(p);
     switchTab('images');
-    await renderAt(Math.min(im.end, im.start + 600) / 1000, true);
+    await renderAt(Math.min(im.end, im.start + 600) / 1000, true, false, { mediaId: itemMedia(im) });
     return serializeImage(im);
   },
 
@@ -667,24 +744,71 @@ const BRIDGE_METHODS = {
     return { removed: id };
   },
 
-  async add_segment({ start_sec, end_sec, speed }) {
-    const sg = addSegment({ start: start_sec * 1000, end: end_sec * 1000, speed });
-    switchTab('cuts');
-    return { segment: serializeSegment(sg), output_duration_sec: round(outputDurationMs() / 1000) };
+  // Cut (speed 0) or speed up / slow down a stretch of the recording (or of
+  // media_id's file), wherever it plays on the timeline
+  async add_segment({ start_sec, end_sec, speed, media_id }) {
+    const sp = Number(speed);
+    if (!(sp === 0 || (sp >= SPEED_MIN && sp <= SPEED_MAX))) throw new Error(`speed must be 0 (cut) or ${SPEED_MIN}–${SPEED_MAX}`);
+    const changed = applySourceRange(mediaParam(media_id) || MAIN_MEDIA, start_sec * 1000, end_sec * 1000, sp);
+    const lay = clipLayout();
+    return {
+      changed_clips: changed.map(c => serializeClip(lay.find(l => l.clip === c))),
+      timeline: serializeTimeline(),
+    };
   },
 
-  async update_segment({ id, start_sec, end_sec, speed }) {
-    const sg = updateSegment(id, {
-      start: start_sec !== undefined ? start_sec * 1000 : undefined,
-      end: end_sec !== undefined ? end_sec * 1000 : undefined,
-      speed,
+  async get_timeline() {
+    return { ...serializeTimeline(), media: mediaList.map(serializeMedia), playhead_sec: round(playheadMs / 1000) };
+  },
+
+  async add_clip({ media_id, in_sec, out_sec, speed, volume, index, at_sec }) {
+    const id = mediaParam(media_id);
+    if (!id) throw new Error('Pass media_id (see get_timeline media)');
+    const c = insertClip({
+      mediaId: id, in: secToMs(in_sec) ?? 0, out: secToMs(out_sec), speed, volume,
+      index: Number.isInteger(index) ? index : undefined, atMs: secToMs(at_sec),
     });
-    return { segment: serializeSegment(sg), output_duration_sec: round(outputDurationMs() / 1000) };
+    switchTab('cuts');
+    return { clip: serializeClip(clipLayout().find(l => l.clip === c)), timeline: serializeTimeline() };
   },
 
-  async remove_segment({ id }) {
-    removeSegment(id);
-    return { removed: id, output_duration_sec: round(outputDurationMs() / 1000) };
+  async update_clip({ id, in_sec, out_sec, speed, volume }) {
+    const c = updateClip(id, { in: secToMs(in_sec), out: secToMs(out_sec), speed, volume });
+    return { clip: serializeClip(clipLayout().find(l => l.clip === c)), timeline: serializeTimeline() };
+  },
+
+  async split_clip({ at_sec }) {
+    const right = splitClipAt(at_sec * 1000);
+    return { new_clip: serializeClip(clipLayout().find(l => l.clip === right)), timeline: serializeTimeline() };
+  },
+
+  async remove_clip({ id }) {
+    removeClip(id);
+    return { removed: id, timeline: serializeTimeline() };
+  },
+
+  async move_clip({ id, index }) {
+    moveClip(id, index);
+    return { timeline: serializeTimeline() };
+  },
+
+  async import_media({ data, mime, name = '', add_to_timeline = false, at_sec }) {
+    const bin = atob(data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const m = await importMedia(new Blob([bytes], { type: mime }), name);
+    switchTab('media');
+    let clip = null;
+    if (add_to_timeline) {
+      const c = insertClip({ mediaId: m.id, in: 0, out: m.durationMs, atMs: secToMs(at_sec) });
+      clip = serializeClip(clipLayout().find(l => l.clip === c));
+    }
+    return { media: serializeMedia(m), clip, timeline: serializeTimeline() };
+  },
+
+  async remove_media({ id }) {
+    removeMedia(id);
+    return { removed: id };
   },
 
   async find_idle({ min_sec = 4, margin_sec = 0.6 }) {
@@ -774,13 +898,13 @@ const BRIDGE_METHODS = {
     }
     if (!formats || !formats.length) {
       exportVideo({ label: cameraOptions.aspect && cameraOptions.aspect !== 'source' ? cameraOptions.aspect.replace(':', 'x') : '' });
-      return { started: true, format: cameraOptions.aspect || 'source', duration_sec: round(outputDurationMs() / 1000) };
+      return { started: true, format: cameraOptions.aspect || 'source', duration_sec: round(programDurationMs() / 1000) };
     }
     const bad = formats.filter(f => !(f in ASPECTS));
     if (bad.length) throw new Error(`Unknown format(s) ${bad.join(', ')}; use ${Object.keys(ASPECTS).join(', ')}`);
     exportFormats([...new Set(formats)]);
     return {
-      started: true, formats, duration_sec: round(outputDurationMs() / 1000),
+      started: true, formats, duration_sec: round(programDurationMs() / 1000),
       note: 'One MP4 per format, rendered one after another; each uses that format\'s own text layout and mode.',
     };
   },

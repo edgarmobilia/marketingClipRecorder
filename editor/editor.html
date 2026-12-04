@@ -51,12 +51,23 @@
     <!-- Sidebar -->
     <div class="sidebar">
       <div class="sidebar-tabs">
+        <button class="sidebar-tab" data-tab="media" title="Videos of this project">Media <span class="badge" id="mediaCount">0</span></button>
+        <button class="sidebar-tab" data-tab="cuts" title="Clips on the video track: cut, speed, volume">Clips <span class="badge" id="segmentCount">0</span></button>
         <button class="sidebar-tab active" data-tab="events">Zooms <span class="badge" id="clickCount">0</span></button>
         <button class="sidebar-tab" data-tab="texts">Texts <span class="badge" id="textCount">0</span></button>
         <button class="sidebar-tab" data-tab="images">Images <span class="badge" id="imageCount">0</span></button>
         <button class="sidebar-tab" data-tab="subtitles" title="Subtitles">Subs <span class="badge" id="subtitleCount">0</span></button>
-        <button class="sidebar-tab" data-tab="cuts">Cuts <span class="badge" id="segmentCount">0</span></button>
         <button class="sidebar-tab" data-tab="cursor">Cursor</button>
+      </div>
+
+      <!-- Media bin: the recording + imported videos -->
+      <div class="tab-panel hidden" id="panel-media">
+        <div class="panel-section">
+          <button id="mediaImportBtn" class="btn btn-sm btn-primary">+ Import videos…</button>
+          <input type="file" id="mediaInput" accept="video/*,.mkv,.mov,.m4v" multiple hidden>
+          <div class="text-hint" id="mediaHint">Drop video files here or straight onto the timeline. Drag a card onto the video track to insert it.</div>
+        </div>
+        <div id="mediaList" class="media-list"></div>
       </div>
 
       <!-- Events: clicks / typing + zoom settings -->
@@ -152,15 +163,16 @@
         <input type="file" id="cursorUpload" accept="image/png,image/svg+xml,image/webp,image/gif,image/jpeg" hidden>
       </div>
 
-      <!-- Cuts: remove or speed up stretches -->
+      <!-- Clips: the video track, one row per clip -->
       <div class="tab-panel hidden" id="panel-cuts">
         <div class="panel-section">
-          <div class="field-label" id="segmentsSummary">Remove or speed up the boring parts — waits, loading, typing.</div>
-          <button id="autoIdleBtn" class="btn btn-sm btn-primary">⚡ Speed up idle parts automatically</button>
+          <div class="field-label" id="segmentsSummary"></div>
           <div class="chips">
-            <button id="cutHereBtn" class="chip">✂ Cut here</button>
-            <button id="speedHereBtn" class="chip">⏩ Speed up here</button>
+            <button id="splitHereBtn" class="chip" title="S">✂ Split at playhead</button>
+            <button id="cutHereBtn" class="chip" title="Removes the next 3 s">Cut 3 s here</button>
+            <button id="speedHereBtn" class="chip" title="Plays the next 3 s at 4×">⏩ Speed up 3 s here</button>
           </div>
+          <button id="autoIdleBtn" class="btn btn-sm btn-primary">⚡ Speed up idle parts automatically</button>
           <div class="text-hint" id="segmentsHint"></div>
         </div>
         <div id="segmentList" class="click-list"></div>
@@ -170,27 +182,60 @@
 
   <!-- Timeline -->
   <div class="timeline-bar">
-    <div class="playback-controls">
-      <button id="rewindBtn" class="btn-icon" title="Inicio">⏮</button>
-      <button id="playPauseBtn" class="btn-icon" title="Play/Pause">▶</button>
-      <span class="time-display">
-        <span id="currentTime">0:00.0</span>
-        <span class="time-sep">/</span>
-        <span id="totalTime">0:00.0</span>
-        <span class="final-time" id="finalTime"></span>
-      </span>
-    </div>
-    <div class="timeline" id="timeline">
-      <div class="timeline-bg" id="timelineBg">
-        <div class="timeline-played" id="timelinePlayed"></div>
+    <div class="tl-toolbar" role="toolbar" aria-label="Timeline">
+      <div class="playback-controls">
+        <button id="rewindBtn" class="btn-icon" title="Go to start (Home)" aria-label="Go to start">⏮</button>
+        <button id="playPauseBtn" class="btn-icon" title="Play / pause (Space)" aria-label="Play or pause">▶</button>
+        <span class="time-display">
+          <span id="currentTime">0:00.0</span>
+          <span class="time-sep">/</span>
+          <span id="totalTime">0:00.0</span>
+          <span class="final-time" id="finalTime"></span>
+        </span>
       </div>
-      <!-- Behind the click markers so those stay draggable -->
-      <div class="segment-markers" id="segmentMarkers"></div>
-      <div class="click-markers" id="clickMarkers"></div>
-      <div class="text-markers" id="textMarkers"></div>
-      <div class="subtitle-markers" id="subtitleMarkers"></div>
+      <div class="tl-tools">
+        <button id="tlSplit" class="tl-btn" title="Split the clip at the playhead (S)">✂ Split</button>
+        <button id="tlDelete" class="tl-btn" title="Delete the selected clip or item (Delete)">🗑 Delete</button>
+        <button id="tlDuplicate" class="tl-btn" title="Duplicate the selected clip (Ctrl+D)">⧉ Duplicate</button>
+        <span class="tl-sep"></span>
+        <label class="tl-field" title="Speed of the selected clip (or the one under the playhead)">Speed
+          <select id="tlSpeed"></select></label>
+        <label class="tl-field" title="Volume of the selected clip">🔊
+          <input type="range" id="tlVolume" min="0" max="200" step="5" value="100" aria-label="Clip volume">
+          <span id="tlVolumeVal" class="tl-val">100%</span></label>
+        <span class="tl-sep"></span>
+        <button id="tlUndo" class="tl-btn icon" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+        <button id="tlRedo" class="tl-btn icon" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
+      </div>
+      <span class="tl-hint" id="tlHint" role="status"></span>
+      <div class="tl-zoom">
+        <button id="tlSnap" class="tl-btn active" aria-pressed="true" title="Snap edges to the playhead and to other clips">🧲 Snap</button>
+        <button id="tlZoomOut" class="tl-btn icon" title="Zoom out (−)" aria-label="Zoom out">−</button>
+        <input type="range" id="tlZoom" min="0" max="100" value="30" aria-label="Timeline zoom">
+        <button id="tlZoomIn" class="tl-btn icon" title="Zoom in (+)" aria-label="Zoom in">+</button>
+        <button id="tlFit" class="tl-btn" title="Fit the whole video (0)">Fit</button>
+        <button id="tlHelp" class="tl-btn icon" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+      </div>
+    </div>
+    <div class="tl-shortcuts" id="tlShortcuts" hidden>
+      <b>Space</b> play/pause · <b>S</b> split · <b>Delete</b> delete selection · <b>Ctrl+D</b> duplicate ·
+      <b>← →</b> one frame (Shift: 1 s) · <b>Home/End</b> start/end · <b>+ −</b> zoom · <b>0</b> fit ·
+      <b>Ctrl+Z</b> undo · <b>Ctrl+Shift+Z</b> redo · <b>Ctrl+wheel</b> zoom · right-click a clip for more
+    </div>
+    <div class="tl-body">
+      <div class="tl-heads" id="tlHeads"></div>
+      <div class="tl-scroll" id="tlScroll">
+        <div class="tl-content" id="timeline">
+          <div class="tl-ruler" id="tlRuler" title="Click or drag to move the playhead"></div>
+          <div class="tl-tracks" id="tlTracks"></div>
+          <div class="tl-playhead" id="tlPlayhead"><i></i></div>
+          <div class="tl-snapline" id="tlSnapLine" hidden></div>
+          <div class="tl-dropmarker" id="tlDropMarker" hidden></div>
+        </div>
+      </div>
     </div>
   </div>
+  <div class="tl-menu" id="tlMenu" role="menu" hidden></div>
 
   <!-- Export progress overlay -->
   <div class="export-overlay" id="exportOverlay" style="display:none">
@@ -205,11 +250,14 @@
     </div>
   </div>
 
+  <script src="sequence.js"></script>
   <script src="overlays.js"></script>
   <script src="editor.js"></script>
   <script src="texts.js"></script>
   <script src="images.js"></script>
   <script src="segments.js"></script>
+  <script src="media.js"></script>
+  <script src="timeline.js"></script>
   <script src="cursor.js"></script>
   <script src="shots.js"></script>
   <script src="analysis.js"></script>

@@ -70,8 +70,8 @@ async function exportFormats(formats) {
 async function exportVideo({ label = '' } = {}) {
   if (!videoBlob || exportJob) return;
   const job = exportJob = { cancelled: false };
-  const resumeAt = sourceVideo.currentTime;
-  sourceVideo.pause();
+  const resumeAt = playheadMs / 1000;
+  if (isSequencePlaying()) togglePlay();
   stopPlaybackLoop();
   setExportUi(true, 'Preparing...');
 
@@ -99,15 +99,37 @@ async function exportVideo({ label = '' } = {}) {
   }
 }
 
+// One Mediabunny input per media file used on the timeline
+function openInputs(MB) {
+  const inputs = new Map();
+  for (const id of new Set(clips.map(c => c.mediaId))) {
+    const blob = mediaBlobs.get(id) || (id === MAIN_MEDIA ? videoBlob : null);
+    if (!blob) throw new Error(`The file of "${mediaName(id)}" is missing; re-import it`);
+    inputs.set(id, new MB.Input({ source: new MB.BlobSource(blob), formats: MB.ALL_FORMATS }));
+  }
+  return inputs;
+}
+
+const EXPORT_SAMPLE_RATE = 48000;
+const EXPORT_CHANNELS = 2;
+
 async function exportOffline(job) {
   if (typeof VideoEncoder === 'undefined') throw new Error('WebCodecs is not available');
   const MB = await import('./lib/mediabunny.min.mjs');
-  const input = new MB.Input({ source: new MB.BlobSource(videoBlob), formats: MB.ALL_FORMATS });
+  const inputs = openInputs(MB);
   let output = null;
   try {
-    const videoTrack = await input.getPrimaryVideoTrack();
-    if (!videoTrack) throw new Error('The recording has no video track');
-    const audioTrack = await input.getPrimaryAudioTrack();
+    const videoTracks = new Map();
+    const audioTracks = new Map();
+    for (const [id, input] of inputs) {
+      const vt = await input.getPrimaryVideoTrack();
+      if (!vt) throw new Error(`"${mediaName(id)}" has no video track`);
+      videoTracks.set(id, vt);
+      const at = await input.getPrimaryAudioTrack();
+      if (at) audioTracks.set(id, at);
+    }
+    // Sound only when some clip that plays at 1× has some
+    const anyAudio = clips.some(c => c.speed === 1 && c.volume > 0 && audioTracks.has(c.mediaId));
 
     const W = previewCanvas.width, H = previewCanvas.height;
     const videoQuality = new MB.Quality({ bitrate: exportBitrate(W, H) });
@@ -115,8 +137,8 @@ async function exportOffline(job) {
     const videoCodec = await MB.getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'],
       { width: W, height: H, quality: videoQuality });
     if (!videoCodec) throw new Error(`No video encoder for ${W}x${H}`);
-    const audioCodec = audioTrack && await MB.getFirstEncodableAudioCodec(['aac', 'opus'],
-      { numberOfChannels: audioTrack.numberOfChannels, sampleRate: audioTrack.sampleRate });
+    const audioCodec = anyAudio && await MB.getFirstEncodableAudioCodec(['aac', 'opus'],
+      { numberOfChannels: EXPORT_CHANNELS, sampleRate: EXPORT_SAMPLE_RATE });
 
     output = new MB.Output({
       format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }),
@@ -135,16 +157,17 @@ async function exportOffline(job) {
     }
     await output.start();
     console.log(`[MCR export] Offline ${W}x${H}@${EXPORT_FPS} ${videoCodec}` +
-      (audioCodec ? ` + ${audioCodec}` : ' (no audio)'));
+      (audioCodec ? ` + ${audioCodec}` : ' (no audio)') + ` · ${clips.length} clip(s)`);
 
-    // Tracks are fed side by side so the muxer can interleave them; if one
-    // fails, the other stops at its next step
+    // The soundtrack is mixed first (it is small), then fed alongside the
+    // frames so the muxer can interleave both tracks
+    const mix = audioSource ? await mixAudio(MB, audioTracks, job) : null;
     let failed = false;
     const run = { get cancelled() { return job.cancelled || failed; } };
     const fail = err => { failed = true; throw err; };
     await Promise.all([
-      renderVideoFrames(MB, videoTrack, videoSource, run).catch(fail),
-      audioSource && renderAudio(MB, audioTrack, audioSource, run).catch(fail),
+      renderVideoFrames(MB, videoTracks, videoSource, run).catch(fail),
+      mix && feedAudio(mix, audioSource, run).catch(fail),
     ]);
 
     setExportProgress(1, 'Finishing file...');
@@ -154,98 +177,110 @@ async function exportOffline(job) {
     if (output && output.state !== 'finalized') await output.cancel().catch(() => {});
     throw err;
   } finally {
-    input.dispose();
+    for (const input of inputs.values()) input.dispose();
   }
 }
 
-async function renderVideoFrames(MB, videoTrack, videoSource, job) {
-  const frameCount = Math.max(1, Math.round(outputDurationMs() / 1000 * EXPORT_FPS));
-  const durSec = sourceVideo.duration;
-  const srcTimes = new Float64Array(frameCount);
+// Every output frame, clip by clip: each clip's frames are decoded from its
+// own file at their exact source times and drawn with the preview renderer
+async function renderVideoFrames(MB, videoTracks, videoSource, job) {
+  const frameCount = Math.max(1, Math.round(programDurationMs() / 1000 * EXPORT_FPS));
+  // Group the output frames into runs that come from one clip
+  const runs = [];
   for (let n = 0; n < frameCount; n++) {
-    srcTimes[n] = Math.min(durSec, fromOutputMs(n * 1000 / EXPORT_FPS) / 1000);
+    const loc = locate(n * 1000 / EXPORT_FPS);
+    const last = runs[runs.length - 1];
+    if (last && last.clip === loc.clip) last.times.push(loc.srcMs / 1000);
+    else runs.push({ clip: loc.clip, first: n, times: [loc.srcMs / 1000] });
   }
 
-  // Yields one decoded frame per timestamp, decoding each packet only once
-  const sink = new MB.VideoSampleSink(videoTrack);
-  let shown = null; // last real frame, reused if a timestamp precedes the first one
+  const sinks = new Map();
   let n = 0;
-  try {
-    for await (const sample of sink.samplesAtTimestamps(srcTimes)) {
-      if (job.cancelled) throw new ExportCancelled();
-      if (sample) {
-        if (shown) shown.close();
-        shown = sample;
+  for (const r of runs) {
+    const id = r.clip.mediaId;
+    if (!sinks.has(id)) sinks.set(id, new MB.VideoSampleSink(videoTracks.get(id)));
+    let shown = null; // last real frame, reused if a timestamp precedes the first one
+    let i = 0;
+    try {
+      for await (const sample of sinks.get(id).samplesAtTimestamps(r.times)) {
+        if (job.cancelled) throw new ExportCancelled();
+        if (sample) {
+          if (shown) shown.close();
+          shown = sample;
+        }
+        if (shown) drawFrameAt({ mediaId: id, srcMs: r.times[i] * 1000, clip: r.clip }, { source: shown });
+        await videoSource.add(n / EXPORT_FPS, 1 / EXPORT_FPS);
+        n++;
+        i++;
+        if (n % 10 === 0) setExportProgress(n / frameCount * 0.98);
       }
-      if (shown) renderFrame(srcTimes[n], { source: shown });
-      await videoSource.add(n / EXPORT_FPS, 1 / EXPORT_FPS);
-      n++;
-      if (n % 10 === 0) setExportProgress(n / frameCount * 0.98);
+    } finally {
+      if (shown) shown.close();
     }
-  } finally {
-    if (shown) shown.close();
   }
 }
 
-// Audio follows the cuts: 1× stretches are copied, cuts are dropped and
-// speed-ups / slow motion are silent (pitch-shifted audio sounds broken)
-async function renderAudio(MB, audioTrack, audioSource, job) {
-  const sr = audioTrack.sampleRate;
-  const channels = audioTrack.numberOfChannels;
+// The whole soundtrack as one stereo 48 kHz buffer. Each 1× clip copies its
+// stretch of its file's audio (resampled if needed) at its volume, with a tiny
+// fade at every edge so splices don't click. Sped-up / slowed-down clips are
+// silent (pitch-shifted audio sounds broken).
+async function mixAudio(MB, audioTracks, job) {
+  const sr = EXPORT_SAMPLE_RATE;
+  const total = Math.max(1, Math.round(programDurationMs() / 1000 * sr));
+  const out = Array.from({ length: EXPORT_CHANNELS }, () => new Float32Array(total));
   const fade = Math.round(sr * AUDIO_FADE_SEC);
-  const totalOut = Math.round(outputDurationMs() / 1000 * sr);
-  let written = 0; // output samples so far
 
-  const silenceUntil = async (pos) => {
-    while (written < pos) {
-      const len = Math.min(pos - written, sr);
-      await audioSource.add(new AudioBuffer({ length: len, numberOfChannels: channels, sampleRate: sr }));
-      written += len;
-    }
-  };
-  const segmentAt = ms => segments.find(sg => ms >= sg.start && ms < sg.end);
-  const nextSegmentStart = ms => {
-    const sg = segments.find(s => s.start > ms);
-    return sg ? sg.start : Infinity;
-  };
-
-  const sink = new MB.AudioBufferSink(audioTrack);
-  for await (const { buffer, timestamp } of sink.buffers()) {
+  for (const { clip: c, start } of clipLayout()) {
     if (job.cancelled) throw new ExportCancelled();
-    const bufStartMs = timestamp * 1000;
-    const bufEndMs = bufStartMs + buffer.duration * 1000;
-    let a = Math.max(0, bufStartMs);
-    while (a < bufEndMs) {
-      const sg = segmentAt(a);
-      const b = Math.min(bufEndMs, sg ? sg.end : nextSegmentStart(a));
-      if (!sg) {
-        // Copy this 1× stretch to where it lands in the output
-        const outPos = Math.round(toOutputMs(a) / 1000 * sr);
-        await silenceUntil(outPos);
-        const i0 = Math.round((a - bufStartMs) / 1000 * sr) + (written - outPos);
-        const i1 = Math.min(buffer.length, Math.round((b - bufStartMs) / 1000 * sr));
-        if (i1 > i0) {
-          const piece = new AudioBuffer({ length: i1 - i0, numberOfChannels: channels, sampleRate: sr });
-          const fadeIn = segments.some(s => s.end === a);
-          const fadeOut = segments.some(s => s.start === b);
-          for (let c = 0; c < channels; c++) {
-            const data = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)).slice(i0, i1);
-            const len = data.length;
-            for (let i = 0; i < Math.min(fade, len); i++) {
-              if (fadeIn) data[i] *= i / fade;
-              if (fadeOut) data[len - 1 - i] *= i / fade;
-            }
-            piece.copyToChannel(data, c);
-          }
-          await audioSource.add(piece);
-          written += piece.length;
+    const track = audioTracks.get(c.mediaId);
+    if (!track || c.speed !== 1 || c.volume <= 0) continue;
+    const sink = new MB.AudioBufferSink(track);
+    const o0 = Math.round(start / 1000 * sr);              // first output sample of the clip
+    const o1 = Math.min(total, o0 + Math.round((c.out - c.in) / 1000 * sr));
+    for await (const { buffer, timestamp } of sink.buffers(c.in / 1000, c.out / 1000)) {
+      if (job.cancelled) throw new ExportCancelled();
+      const srcSr = buffer.sampleRate;
+      const chans = buffer.numberOfChannels;
+      const data = Array.from({ length: chans }, (_, ch) => buffer.getChannelData(ch));
+      // Output samples this buffer covers
+      const bufStartOut = o0 + (timestamp - c.in / 1000) * sr;
+      const a = Math.max(o0, Math.ceil(bufStartOut));
+      const b = Math.min(o1, Math.floor(bufStartOut + buffer.length * sr / srcSr));
+      for (let o = a; o < b; o++) {
+        const pos = (o - bufStartOut) * srcSr / sr;  // fractional index into the buffer
+        const i0 = Math.floor(pos), k = pos - i0;
+        const i1 = Math.min(buffer.length - 1, i0 + 1);
+        let g = c.volume;
+        const fromStart = o - o0, toEnd = o1 - 1 - o;
+        if (fromStart < fade) g *= fromStart / fade;
+        if (toEnd < fade) g *= toEnd / fade;
+        for (let ch = 0; ch < EXPORT_CHANNELS; ch++) {
+          const d = data[Math.min(ch, chans - 1)];
+          out[ch][o] += (d[i0] + (d[i1] - d[i0]) * k) * g;
         }
       }
-      a = b;
     }
   }
-  // Pad to the video's length (trailing cut / speed-up, or audio that ends early)
-  await silenceUntil(totalOut);
+  // Volumes above 100 % can push samples past full scale: clip softly
+  for (const ch of out) {
+    for (let i = 0; i < ch.length; i++) {
+      const v = ch[i];
+      if (v > 1 || v < -1) ch[i] = Math.tanh(v);
+    }
+  }
+  return out;
+}
+
+async function feedAudio(mix, audioSource, job) {
+  const sr = EXPORT_SAMPLE_RATE;
+  const total = mix[0].length;
+  for (let pos = 0; pos < total; pos += sr) {
+    if (job.cancelled) throw new ExportCancelled();
+    const len = Math.min(sr, total - pos);
+    const buf = new AudioBuffer({ length: len, numberOfChannels: EXPORT_CHANNELS, sampleRate: sr });
+    for (let ch = 0; ch < EXPORT_CHANNELS; ch++) buf.copyToChannel(mix[ch].subarray(pos, pos + len), ch);
+    await audioSource.add(buf);
+  }
 }
 
 // --- Fallback: record the canvas in real time (MediaRecorder) ---
@@ -260,12 +295,12 @@ const EXPORT_MIME_TYPES = [
 ];
 
 async function exportRealtime(job) {
-  // Positioning at the start (after a cut that begins at 0, if any)
-  seekTo(firstPlayableSec());
+  await seekTo(0);
   // Give enough time to ensure UI is ready and the frame is painted
   await new Promise(r => setTimeout(r, 600));
 
   ensureAudioCapture();
+  for (const c of clips) mediaGain(c.mediaId); // every clip's sound reaches the recorder
   const stream = previewCanvas.captureStream(EXPORT_FPS);
   audioExportDestination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
 
@@ -285,28 +320,22 @@ async function exportRealtime(job) {
 
   // Keep chunks small to handle memory easily
   mediaRecorder.start(100);
-  sourceVideo.play();
-  isPlaying = true;
-  playPauseBtn.textContent = '⏸';
-  startPlaybackLoop();
+  togglePlay();
 
-  const duration = sourceVideo.duration || 1;
-  const outTotal = outputDurationMs() || 1;
+  const outTotal = programDurationMs() || 1;
   await new Promise(resolve => {
     const progressInterval = setInterval(() => {
-      // Stop when the video finishes or the user cancels
-      if (job.cancelled || sourceVideo.ended || sourceVideo.currentTime >= duration) {
+      // Stop when the sequence finishes or the user cancels
+      if (job.cancelled || !isSequencePlaying()) {
         clearInterval(progressInterval);
         resolve();
       } else {
-        setExportProgress(toOutputMs(sourceVideo.currentTime * 1000) / outTotal);
+        setExportProgress(playheadMs / outTotal);
       }
     }, 200);
   });
 
-  sourceVideo.pause();
-  stopPlaybackLoop();
-  playPauseBtn.textContent = '▶';
+  if (isSequencePlaying()) togglePlay();
   setExportProgress(1, 'Processing file...');
   if (mediaRecorder.state !== 'inactive') mediaRecorder.stop();
   await stopped;

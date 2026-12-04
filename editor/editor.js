@@ -62,8 +62,6 @@ const loadingMsg = document.getElementById('loadingMsg');
 const clickListEl = document.getElementById('clickList');
 const clickCountEl = document.getElementById('clickCount');
 const sidebarHint = document.getElementById('sidebarHint');
-const timelinePlayed = document.getElementById('timelinePlayed');
-const clickMarkersEl = document.getElementById('clickMarkers');
 const currentTimeEl = document.getElementById('currentTime');
 const totalTimeEl = document.getElementById('totalTime');
 const previewBtn = document.getElementById('previewBtn');
@@ -78,14 +76,17 @@ const timeline = document.getElementById('timeline');
 // --- Audio capture for export ---
 let audioCtx = null;
 let audioExportDestination = null;
+let mainGainNode = null; // recording → gain (clip volume) → speakers + export
 
 function ensureAudioCapture() {
   if (audioCtx) return;
   audioCtx = new AudioContext();
   const sourceNode = audioCtx.createMediaElementSource(sourceVideo);
   audioExportDestination = audioCtx.createMediaStreamDestination();
-  sourceNode.connect(audioCtx.destination);
-  sourceNode.connect(audioExportDestination);
+  mainGainNode = audioCtx.createGain();
+  sourceNode.connect(mainGainNode);
+  mainGainNode.connect(audioCtx.destination);
+  mainGainNode.connect(audioExportDestination);
 }
 
 // --- Easing functions ---
@@ -419,8 +420,9 @@ let lastView = null; // camera transform of the last rendered frame (for canvas 
 // Where the recording sits on the canvas: vp = the window it shows through
 // (canvas px), b = recording px → canvas px at 1×. The inset "marketing
 // frame" (padding, rounded corners, shadow) shrinks the available area.
-function layoutBox(W, H) {
-  const sw = sourceVideo.videoWidth || W, sh = sourceVideo.videoHeight || H;
+function layoutBox(W, H, media = null) {
+  const sw = (media ? media.width : sourceVideo.videoWidth) || W;
+  const sh = (media ? media.height : sourceVideo.videoHeight) || H;
   const f = cameraOptions.frame;
   const k = f && f.enabled ? 1 - 2 * Math.min(0.2, Math.max(0, f.padding ?? 0.06)) : 1;
   const area = { x: (W - W * k) / 2, y: (H - H * k) / 2, w: W * k, h: H * k };
@@ -449,12 +451,15 @@ function visibleFraction() {
 
 // view: the recording is drawn at (tx, ty) with size vw·s × vh·s; one
 // transform for video, cursor and 'video' texts. U = design reference size.
-function cameraView(timeSec) {
+// media: { width, height } of an imported clip — framed like the recording
+// but without the automatic camera (it has no clicks or cursor track)
+function cameraView(timeSec, media = null) {
   const W = previewCanvas.width;
   const H = previewCanvas.height;
-  const { vp, b } = layoutBox(W, H);
-  const vw = sourceVideo.videoWidth * b, vh = sourceVideo.videoHeight * b;
-  const { scale: s, cx, cy } = getCamera(timeSec);
+  const { vp, b } = layoutBox(W, H, media);
+  const vw = (media ? media.width : sourceVideo.videoWidth) * b;
+  const vh = (media ? media.height : sourceVideo.videoHeight) * b;
+  const { scale: s, cx, cy } = media ? { scale: 1, cx: 0.5, cy: 0.5 } : getCamera(timeSec);
   const sc = s > 1.001 || isCropping() ? s : 1;
   // Put the focus point at the centre of the window, clamped so the scaled
   // video always covers it
@@ -464,8 +469,9 @@ function cameraView(timeSec) {
 }
 
 // The untouched recording, whole, centred on the canvas
-function rawView(W, H) {
-  const sw = sourceVideo.videoWidth || W, sh = sourceVideo.videoHeight || H;
+function rawView(W, H, media = null) {
+  const sw = (media ? media.width : sourceVideo.videoWidth) || W;
+  const sh = (media ? media.height : sourceVideo.videoHeight) || H;
   const b = Math.min(W / sw, H / sh);
   const vw = sw * b, vh = sh * b;
   const vp = { x: (W - vw) / 2, y: (H - vh) / 2, w: vw, h: vh };
@@ -490,14 +496,15 @@ const blurCanvas = document.createElement('canvas');
 const blurCtx = blurCanvas.getContext('2d');
 
 function drawBlurBackdrop(W, H, source) {
-  const sw = sourceVideo.videoWidth || W, sh = sourceVideo.videoHeight || H;
+  const sw = (frameMedia ? frameMedia.width : sourceVideo.videoWidth) || W;
+  const sh = (frameMedia ? frameMedia.height : sourceVideo.videoHeight) || H;
   blurCanvas.width = Math.max(8, Math.round(W / 24));
   blurCanvas.height = Math.max(8, Math.round(H / 24));
   const b = Math.max(blurCanvas.width / sw, blurCanvas.height / sh) * 1.15;
   const dw = sw * b, dh = sh * b;
   const dx = (blurCanvas.width - dw) / 2, dy = (blurCanvas.height - dh) / 2;
   blurCtx.filter = 'blur(1.5px)';
-  if (source === sourceVideo) blurCtx.drawImage(sourceVideo, dx, dy, dw, dh);
+  if (source instanceof HTMLVideoElement) blurCtx.drawImage(source, dx, dy, dw, dh);
   else source.draw(blurCtx, dx, dy, dw, dh);
   blurCtx.filter = 'none';
   ctx.save();
@@ -541,21 +548,51 @@ function drawVideoLayer(view, source = sourceVideo) {
   ctx.save();
   ctx.translate(tx, ty);
   ctx.scale(s, s);
-  if (source === sourceVideo) ctx.drawImage(sourceVideo, 0, 0, vw, vh);
+  if (source instanceof HTMLVideoElement) ctx.drawImage(source, 0, 0, vw, vh);
   else source.draw(ctx, 0, 0, vw, vh);
   ctx.restore();
 }
 
-// raw = the untouched recording (no zoom, no texts, no frame)
+// What the frame being drawn shows: overlays, images and subtitles only draw
+// on the footage they belong to (their mediaId)
+let frameMediaId = MAIN_MEDIA;
+let frameMedia = null;   // metadata of an imported clip; null = the recording
+let frameClip = null;
+
+function itemMedia(o) {
+  return o.mediaId || MAIN_MEDIA;
+}
+
+function onFrameMedia(o) {
+  return itemMedia(o) === frameMediaId;
+}
+
+// Draws the frame at program time pSec (what the final video shows then)
+function renderFrame(pSec, opts = {}) {
+  const loc = locate(pSec * 1000);
+  if (!loc) return;
+  drawFrameAt(loc, opts);
+}
+
+// at: { mediaId, srcMs, clip? } — one moment of one media file.
+// raw = the untouched footage (no zoom, no texts, no frame)
 // guides: safe-zone overlay. true = the editor preview (follows the toolbar
 // toggle), 'always' = asked for explicitly (Claude checking a layout).
-// Never part of an export
-function renderFrame(timeSec, { raw = false, source = sourceVideo, guides = false } = {}) {
+// Never part of an export. source: a decoded frame to draw instead of the
+// media element (export)
+function drawFrameAt(at, { raw = false, source = null, guides = false } = {}) {
+  frameMediaId = at.mediaId || MAIN_MEDIA;
+  frameMedia = frameMediaId === MAIN_MEDIA ? null : mediaById(frameMediaId);
+  frameClip = at.clip || null;
+  if (!source) source = mediaEl(frameMediaId) || sourceVideo;
+  const timeSec = at.srcMs / 1000;
+  const isMain = !frameMedia;
+
   const W = previewCanvas.width, H = previewCanvas.height;
-  const view = raw ? rawView(W, H) : cameraView(timeSec);
+  const view = raw ? rawView(W, H, frameMedia) : cameraView(timeSec, frameMedia);
   const framed = !raw && cameraOptions.frame && cameraOptions.frame.enabled;
   const { vp } = view;
-  // The recording doesn't cover the canvas: 'fit' bars, inset frame or raw
+  // The footage doesn't cover the canvas: 'fit' bars, inset frame or raw
   const boxed = vp.x > 0.5 || vp.y > 0.5 || vp.w < W - 0.5 || vp.h < H - 0.5;
 
   ctx.clearRect(0, 0, W, H);
@@ -588,7 +625,7 @@ function renderFrame(timeSec, { raw = false, source = sourceVideo, guides = fals
   }
 
   // Motion blur: average a few sub-frame camera positions when moving fast
-  const prev = !raw && cameraOptions.motionBlur !== false ? cameraView(Math.max(0, timeSec - 1 / CAMERA_FPS)) : null;
+  const prev = !raw && isMain && cameraOptions.motionBlur !== false ? cameraView(Math.max(0, timeSec - 1 / CAMERA_FPS)) : null;
   const speed = prev ? Math.abs(prev.tx - view.tx) + Math.abs(prev.ty - view.ty) + Math.abs(prev.s - view.s) * view.vw * 0.5 : 0;
   if (speed > W * 0.004) {
     const N = 4;
@@ -607,37 +644,41 @@ function renderFrame(timeSec, { raw = false, source = sourceVideo, guides = fals
     drawVideoLayer(view, source);
   }
 
-  if (!raw) drawCursorLayer(ctx, timeSec * 1000, view);
+  if (!raw && isMain) drawCursorLayer(ctx, timeSec * 1000, view);
   ctx.restore();
 
   if (!raw) {
     drawImages(ctx, timeSec * 1000, view);
     drawOverlays(ctx, timeSec * 1000, view);
     drawSubtitles(ctx, timeSec * 1000, view);
-    if (cameraOptions.speedBadge !== false) drawSpeedBadge(ctx, timeSec, view);
+    if (cameraOptions.speedBadge !== false) drawSpeedBadge(ctx, view);
     if (guides === 'always' || (guides && showSafeZones)) drawSafeZoneGuide(W, H);
   }
   lastView = view;
 }
 
 function rerender() {
-  if (sourceVideo.paused && sourceVideo.readyState >= 2) renderFrame(sourceVideo.currentTime, { guides: true });
+  if (isSequencePlaying()) return;
+  const loc = locate(playheadMs);
+  if (!loc) return;
+  const el = mediaEl(loc.mediaId);
+  if (el && el.readyState >= 2) drawFrameAt(loc, { guides: true });
 }
 
 // --- Video playback loop ---
 function startPlaybackLoop() {
+  stopPlaybackLoop();
   function loop() {
-    if (sourceVideo.paused || sourceVideo.ended) {
+    const going = tickSequence();
+    renderFrame(playheadMs / 1000, { guides: true });
+    updateTimeDisplay(playheadMs / 1000);
+    updateTimelineProgress(playheadMs / 1000);
+    if (!going) {
       isPlaying = false;
       playPauseBtn.textContent = '▶';
       rafId = null;
-      if (!sourceVideo.ended) return;
+      return;
     }
-    // Skip cuts / fast-forward speed-ups before drawing this frame
-    if (!sourceVideo.ended) applySegmentsAt(sourceVideo.currentTime);
-    renderFrame(sourceVideo.currentTime, { guides: true });
-    updateTimeDisplay(sourceVideo.currentTime);
-    updateTimelineProgress(sourceVideo.currentTime);
     rafId = requestAnimationFrame(loop);
   }
   rafId = requestAnimationFrame(loop);
@@ -658,15 +699,17 @@ function updateTimeDisplay(t) {
   currentTimeEl.textContent = fmtTime(t);
 }
 
-function updateTimelineProgress(t) {
-  const pct = sourceVideo.duration ? (t / sourceVideo.duration) * 100 : 0;
-  timelinePlayed.style.width = pct + '%';
+function updateTimelineProgress() {
+  updatePlayhead();
 }
+
+let sourceName = ''; // file name of an opened video ('' = a recording)
 
 // --- Load data from chrome.storage ---
 async function loadData() {
   const data = await chrome.storage.session.get([
     'mcrEditorClicks', 'mcrEditorMoves', 'mcrEditorMimeType', 'mcrEditorExt', 'mcrEditorAutoExport', 'mcrEditorFresh',
+    'mcrEditorSourceName',
   ]);
   const stored = await chrome.storage.sync.get(['mcrEditorDefaults', 'mcrCameraOptions', 'mcrCameraDefaultsVersion']);
   const storedCam = stored.mcrCameraOptions || {};
@@ -708,10 +751,12 @@ async function loadData() {
     chrome.storage.session.remove('mcrEditorFresh');
     await idbPut('project', null);
     await clearImageAssets().catch(console.error);
+    await clearMediaAssets().catch(console.error);
   } else {
     const saved = await idbGet('project');
     if (saved) applySnapshot(saved);
   }
+  sourceName = data.mcrEditorSourceName || '';
 
   return loadVideoFromIndexedDB();
 }
@@ -720,8 +765,9 @@ async function loadData() {
 
 function snapshot() {
   return JSON.parse(JSON.stringify({
-    clicks, overlays, cameraOptions, nextOverlayId, segments, nextSegmentId, cursorFx, shots, nextShotId,
+    clicks, overlays, cameraOptions, nextOverlayId, cursorFx, shots, nextShotId,
     subtitles, subtitleStyle, nextSubtitleId, images, nextImageId, nextAssetId,
+    ...sequenceSnapshot(),
   }));
 }
 
@@ -731,11 +777,10 @@ function applySnapshot(snap) {
   nextOverlayId = snap.nextOverlayId || overlays.length + 1;
   const frame = { ...cameraOptions.frame, ...(snap.cameraOptions && snap.cameraOptions.frame) };
   Object.assign(cameraOptions, snap.cameraOptions, { frame });
-  segments = snap.segments || [];
+  applySequenceSnapshot(snap);
   shots = snap.shots || [];
   nextShotId = snap.nextShotId || shots.length + 1;
   cursorFx = { ...CURSOR_DEFAULTS, ...snap.cursorFx };
-  nextSegmentId = snap.nextSegmentId || segments.length + 1;
   subtitles = (snap.subtitles || []).map(normalizeCue);
   subtitleStyle = { ...SUBTITLE_STYLE_DEFAULTS, ...snap.subtitleStyle };
   nextSubtitleId = snap.nextSubtitleId || subtitles.length + 1;
@@ -752,17 +797,29 @@ function saveProject() {
 }
 
 const undoStack = [];
+const redoStack = [];
 const HISTORY_LIMIT = 50;
 
 // Call before any edit that should be undoable
 function pushHistory() {
   undoStack.push(snapshot());
   if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+  redoStack.length = 0;
 }
 
 function undo() {
   const snap = undoStack.pop();
   if (!snap) return false;
+  redoStack.push(snapshot());
+  applySnapshot(snap);
+  projectChanged();
+  return true;
+}
+
+function redo() {
+  const snap = redoStack.pop();
+  if (!snap) return false;
+  undoStack.push(snapshot());
   applySnapshot(snap);
   projectChanged();
   return true;
@@ -773,17 +830,18 @@ function projectChanged() {
   applyOutputSize();
   invalidateCamera();
   syncCameraControls();
+  if (playheadMs > programDurationMs()) playheadMs = programDurationMs();
   renderClickList();
-  renderClickMarkers();
   renderTextList();
-  renderTextMarkers();
   renderImageList();
-  renderSegmentList();
-  renderSegmentMarkers();
+  renderClipPanel();
+  renderMediaPanel();
   renderCursorPanel();
   renderSubtitlePanel();
-  renderSubtitleMarkers();
-  rerender();
+  renderTimeline();
+  updateTimeDisplay(playheadMs / 1000);
+  // The frame under the playhead may now come from another clip
+  if (!isSequencePlaying()) cueSequence(playheadMs).then(rerender);
   saveProject();
 }
 
@@ -828,20 +886,6 @@ async function loadVideoFromIndexedDB() {
   });
 }
 
-// MediaRecorder WebM files have no duration in their header (Infinity);
-// seeking far past the end makes Chrome compute the real one
-function ensureFiniteDuration() {
-  if (Number.isFinite(sourceVideo.duration)) return Promise.resolve();
-  return new Promise((resolve) => {
-    sourceVideo.addEventListener('durationchange', function onChange() {
-      if (!Number.isFinite(sourceVideo.duration)) return;
-      sourceVideo.removeEventListener('durationchange', onChange);
-      resolve();
-    });
-    sourceVideo.currentTime = 1e101;
-  });
-}
-
 // --- Setup video + canvas ---
 function setupVideo(blob) {
   videoBlob = blob;
@@ -849,48 +893,31 @@ function setupVideo(blob) {
   sourceVideo.src = url;
 
   sourceVideo.addEventListener('loadedmetadata', async () => {
-    await ensureFiniteDuration();
+    await finiteDuration(sourceVideo);
+    await loadMediaElements();
 
     applyOutputSize();
     console.log(`[MCR editor] Source ${sourceVideo.videoWidth}x${sourceVideo.videoHeight}`);
-
-    totalTimeEl.textContent = fmtTime(sourceVideo.duration);
+    initSequence(sourceName);
     canvasOverlay.classList.add('hidden');
 
     // Drop events that fall outside the footage
     const durMs = sourceVideo.duration * 1000;
     clicks = clicks.filter(c => c.t <= durMs);
     invalidateCamera();
+    editorReady = true;
+    document.body.classList.add('ready');
+    projectChanged();
 
     // Draw first frame
-    sourceVideo.currentTime = 0;
-    sourceVideo.addEventListener('seeked', () => {
-      renderFrame(0, { guides: true });
+    cueSequence(0).then(() => {
+      rerender();
       if (autoExportPending) {
         autoExportPending = false;
         exportVideo();
       }
-    }, { once: true });
-
-    renderClickList();
-    renderClickMarkers();
-    renderTextList();
-    renderTextMarkers();
-    renderImageList();
-    renderSegmentList();
-    renderSegmentMarkers();
-    renderCursorPanel();
-    renderSubtitlePanel();
-    renderSubtitleMarkers();
-    editorReady = true;
+    });
   }, { once: true });
-
-  sourceVideo.addEventListener('pause', resetPlaybackRate);
-  sourceVideo.addEventListener('ended', () => {
-    isPlaying = false;
-    playPauseBtn.textContent = '▶';
-    stopPlaybackLoop();
-  });
 }
 
 function eventLabel(click, i) {
@@ -1022,9 +1049,9 @@ function renderClickList() {
     item.querySelector('.event-head').addEventListener('click', (e) => {
       if (e.target.closest('.switch')) return;
       selectedClickIdx = selected ? null : i;
-      seekTo(clicks[i].t / 1000);
+      seekToSource(MAIN_MEDIA, clicks[i].t);
       renderClickList();
-      renderClickMarkers();
+      renderTimeline();
     });
 
     clickListEl.appendChild(item);
@@ -1041,240 +1068,78 @@ function bindSlider(input, setter, unit, decimals = 0) {
     span.textContent = decimals > 0
       ? parseFloat(input.value).toFixed(decimals) + unit
       : input.value + unit;
-    if (!sourceVideo.paused) return;
-    renderFrame(sourceVideo.currentTime, { guides: true });
+    rerender();
   });
 }
 
-// --- Click markers on timeline ---
+// Zoom envelopes are drawn and dragged on the timeline's Camera track (timeline.js)
 function renderClickMarkers() {
-  clickMarkersEl.innerHTML = '';
-  if (!sourceVideo.duration) return;
-
-  const totalTime = sourceVideo.duration * 1000;
-
-  clicks.forEach((click, i) => {
-    const isSelected = i === selectedClickIdx;
-
-    // Timing calculations
-    const { start: zoomStart, end: zoomEnd } = zoomTimes(click);
-
-    // Percentages
-    const startPct = (zoomStart / totalTime) * 100;
-    const endPct   = (zoomEnd / totalTime) * 100;
-    const clickPct = (click.t / totalTime) * 100;
-
-    // 1. Zoom range background
-    const range = document.createElement('div');
-    range.className = 'click-range' + (isSelected ? ' active' : '') + (!click.enabled ? ' disabled' : '');
-    range.style.left = startPct + '%';
-    range.style.width = Math.max(0.5, endPct - startPct) + '%';
-    range.style.cursor = 'grab';
-    range.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      selectedClickIdx = i;
-      startDrag(e, i, 'range');
-    });
-    range.addEventListener('click', (e) => e.stopPropagation());
-    clickMarkersEl.appendChild(range);
-
-    // 2. Start/End dots
-    if (click.enabled) {
-      const dotStart = document.createElement('div');
-      dotStart.className = 'click-dot' + (isSelected ? ' active' : '');
-      dotStart.style.left = startPct + '%';
-      dotStart.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-        selectedClickIdx = i;
-        startDrag(e, i, 'start');
-      });
-      clickMarkersEl.appendChild(dotStart);
-
-      const dotEnd = document.createElement('div');
-      dotEnd.className = 'click-dot' + (isSelected ? ' active' : '');
-      dotEnd.style.left = endPct + '%';
-      dotEnd.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-        selectedClickIdx = i;
-        startDrag(e, i, 'end');
-      });
-      clickMarkersEl.appendChild(dotEnd);
-    }
-
-    // 3. Click marker (The peak/event)
-    const marker = document.createElement('div');
-    marker.className = 'click-marker'
-      + (isSelected ? ' active' : '')
-      + (!click.enabled ? ' disabled' : '');
-    marker.style.left = clickPct + '%';
-    marker.title = `${eventLabel(click, i)} — ${fmtTime(click.t / 1000)}`;
-
-    marker.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      selectedClickIdx = i;
-      startDrag(e, i, 'click');
-    });
-
-    marker.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (!isDragging) {
-        selectedClickIdx = i;
-        seekTo(click.t / 1000);
-        renderClickList();
-        renderClickMarkers();
-      }
-    });
-
-    clickMarkersEl.appendChild(marker);
-  });
+  renderTimeline();
 }
 
-// --- DRAG logic ---
-function startDrag(e, idx, type) {
-  pushHistory();
-  isDragging = true;
-  const click = clicks[idx];
-  const clickTime = click.t;
-  const zoomPeak = clickTime + (click.zoomOffset || 0);
-
-  let initialVal = 0;
-  if (type === 'click') initialVal = clickTime;
-  else if (type === 'start') initialVal = click.zoomInDuration;
-  else if (type === 'end') initialVal = click.zoomOutDuration;
-  else if (type === 'range') initialVal = click.zoomOffset || 0;
-
-  dragInfo = {
-    idx,
-    type,
-    initialVal,
-    initialX: e.clientX,
-    zoomPeak, // Pre-calculated peak during start for start/end drags
-    holdEnd: zoomPeak + click.holdDuration, // For end dot drag
-  };
-
-  window.addEventListener('pointermove', onDragMove);
-  window.addEventListener('pointerup', onDragStop);
-  document.body.style.cursor = 'ew-resize';
-  renderClickList();
-  renderClickMarkers();
-}
-
-function onDragMove(e) {
-  if (!isDragging || !dragInfo) return;
-  const { idx, type, initialVal, initialX, zoomPeak, holdEnd } = dragInfo;
-  const click = clicks[idx];
-  const totalDuration = sourceVideo.duration * 1000;
-  const timelineRect = timeline.getBoundingClientRect();
-
-  const dx = e.clientX - initialX;
-  const dt = (dx / timelineRect.width) * totalDuration;
-
-  if (type === 'click') {
-    click.t = Math.round(Math.max(0, Math.min(totalDuration, initialVal + dt)));
-  } else if (type === 'start') {
-    const newT = (zoomPeak - initialVal) + dt;
-    click.zoomInDuration = Math.round(Math.max(50, zoomPeak - newT));
-  } else if (type === 'end') {
-    const newT = (holdEnd + initialVal) + dt;
-    click.zoomOutDuration = Math.round(Math.max(50, newT - holdEnd));
-  } else if (type === 'range') {
-    click.zoomOffset = Math.round(initialVal + dt);
-  }
-  invalidateCamera();
-
-  // Live preview
-  if (sourceVideo.paused) {
-    if (type === 'click') sourceVideo.currentTime = click.t / 1000;
-    else if (type === 'range' || type === 'start') sourceVideo.currentTime = (click.t + click.zoomOffset) / 1000;
-    else {
-      // For end drag, show the end of the zoom out
-      sourceVideo.currentTime = (click.t + click.zoomOffset + click.holdDuration + click.zoomOutDuration) / 1000;
-    }
-    renderFrame(sourceVideo.currentTime, { guides: true });
-  }
-
-  renderClickList();
-  renderClickMarkers();
-}
-
-function onDragStop() {
-  isDragging = false;
-  dragInfo = null;
-  window.removeEventListener('pointermove', onDragMove);
-  window.removeEventListener('pointerup', onDragStop);
-  document.body.style.cursor = '';
-  renderClickList();
-  renderClickMarkers();
-  saveProject();
-}
-
-// --- Seek ---
-function seekTo(timeSec) {
+// --- Seek (program time: the time in the final video) ---
+function seekTo(pSec) {
+  if (isSequencePlaying()) pauseSequence();
   stopPlaybackLoop();
   isPlaying = false;
   playPauseBtn.textContent = '▶';
-  sourceVideo.currentTime = Math.max(0, Math.min(timeSec, sourceVideo.duration || 0));
-  sourceVideo.addEventListener('seeked', () => {
-    renderFrame(sourceVideo.currentTime, { guides: true });
-    updateTimeDisplay(sourceVideo.currentTime);
-    updateTimelineProgress(sourceVideo.currentTime);
-  }, { once: true });
+  const p = cueSequence(pSec * 1000);
+  updateTimeDisplay(playheadMs / 1000);
+  updateTimelineProgress();
+  return p.then(() => rerender());
+}
+
+// Jump to a moment of one media file (a zoom, a text…), wherever it plays
+function seekToSource(mediaId, srcMs) {
+  return seekTo(toProgramMsNear(mediaId, srcMs) / 1000);
 }
 
 // --- Playback controls ---
 function togglePlay() {
-  if (sourceVideo.paused) {
-    // Stopped at the end of the clip: play again from the start
-    const end = clipEndSec();
-    if (end !== null && sourceVideo.currentTime >= end - 0.05) sourceVideo.currentTime = firstPlayableSec();
-    applySegmentsAt(sourceVideo.currentTime);
-    sourceVideo.play();
+  if (!editorReady) return;
+  if (!isSequencePlaying()) {
+    playSequence();
     isPlaying = true;
     playPauseBtn.textContent = '⏸';
     startPlaybackLoop();
   } else {
-    sourceVideo.pause();
+    pauseSequence();
     isPlaying = false;
     playPauseBtn.textContent = '▶';
     stopPlaybackLoop();
-    renderFrame(sourceVideo.currentTime, { guides: true });
+    rerender();
   }
 }
 
 playPauseBtn.addEventListener('click', togglePlay);
 
-// Space toggles playback (ignored while a slider/checkbox has focus)
-const isTypingTarget = el => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
+const isTypingTarget = el => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
 
 document.addEventListener('keydown', (e) => {
   if (exportBtn.disabled || isTypingTarget(e.target)) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod && key === 'z') {
     e.preventDefault();
-    undo();
+    if (e.shiftKey) redo(); else undo();
+  } else if (mod && key === 'y') {
+    e.preventDefault();
+    redo();
   } else if (e.code === 'Space') {
     e.preventDefault();
     togglePlay();
+  } else {
+    timelineKeydown(e);
   }
 });
 
 rewindBtn.addEventListener('click', () => seekTo(0));
 
-timeline.addEventListener('click', (e) => {
-  if (e.target.closest('.text-bar') || e.target.closest('.segment-band') || e.target.closest('.subtitle-bar')) return;
-  const rect = timeline.getBoundingClientRect();
-  const pct = (e.clientX - rect.left) / rect.width;
-  seekTo(pct * (sourceVideo.duration || 0));
-});
-
 // --- Preview button ---
 previewBtn.addEventListener('click', () => {
-  seekTo(firstPlayableSec());
-  setTimeout(() => {
-    sourceVideo.play();
-    isPlaying = true;
-    playPauseBtn.textContent = '⏸';
-    startPlaybackLoop();
-  }, 100);
+  seekTo(0).then(() => {
+    if (!isSequencePlaying()) togglePlay();
+  });
 });
 
 // --- Global defaults + camera options ---
@@ -1406,7 +1271,7 @@ async function openVideoFile(blob, name = '', reloadDelayMs = 0) {
 }
 
 function hasEdits() {
-  return overlays.length || images.length || segments.length || shots.length || subtitles.length || undoStack.length;
+  return overlays.length || images.length || clips.length > 1 || mediaList.length > 1 || shots.length || subtitles.length || undoStack.length;
 }
 
 async function pickAndOpen(file) {
@@ -1447,10 +1312,13 @@ document.addEventListener('drop', (e) => {
     addImageFromFile(img);
     return;
   }
-  const f = files.find(f => f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v)$/i.test(f.name));
-  if (!f) return;
+  const videos = files.filter(isVideoFile);
+  if (!videos.length) return;
   e.preventDefault();
-  pickAndOpen(f);
+  // With a clip loaded, dropped videos go to the media bin (or onto the
+  // timeline when dropped there — timeline.js handles that drop itself)
+  if (editorReady) importMediaFiles(videos);
+  else pickAndOpen(videos[0]);
 });
 
 // --- Init ---
@@ -1461,7 +1329,9 @@ document.addEventListener('DOMContentLoaded', () => loadData()
     setupSidebarTabs();
     setupTextPanel();
     setupImagesPanel();
-    setupSegmentsPanel();
+    setupClipPanel();
+    setupMediaPanel();
+    setupTimeline();
     setupCursorPanel();
     setupSubtitlesPanel();
     setupVideo(blob);

@@ -1,0 +1,677 @@
+'use strict';
+
+// --- Sequence: media bin + clips on the main video track ---
+// The project is a sequence of clips played one after another. A clip is a
+// stretch [in, out) of one media file (the recording or an imported video),
+// played at `speed` with `volume`. "Program time" is the time in the final
+// video: the clips laid end to end.
+//
+// Zooms, texts, images and subtitles keep their times in the *source* time of
+// the media they belong to (o.mediaId, default 'main'), so they stay glued to
+// the footage when clips are trimmed, split, reordered or sped up.
+//
+// media: { id, name, mime, durationMs, width, height, hasAudio }
+// clip:  { id, mediaId, in, out, speed, volume }   // in/out: ms of source time
+
+const MAIN_MEDIA = 'main';
+const MIN_CLIP_MS = 100;
+const SPEED_MIN = 0.1;
+const SPEED_MAX = 16;
+const VOLUME_MAX = 2;
+
+let mediaList = [];   // project data (metadata only; blobs live in IndexedDB)
+let clips = [];
+let nextClipId = 1;
+let nextMediaId = 1;
+let selectedClipId = null;
+let playheadMs = 0;   // program time of the preview
+
+const mediaEls = new Map();    // mediaId → <video> (main → sourceVideo)
+const mediaBlobs = new Map();  // mediaId → Blob
+const mediaThumbs = new Map(); // mediaId → { stepMs, urls: [] }
+
+// --- Media ---
+
+function mediaById(id) {
+  return mediaList.find(m => m.id === id) || null;
+}
+
+function mediaEl(id) {
+  return id === MAIN_MEDIA ? sourceVideo : mediaEls.get(id) || null;
+}
+
+function mediaDurationMs(id) {
+  const m = mediaById(id);
+  if (m && m.durationMs) return m.durationMs;
+  const el = mediaEl(id);
+  return el && Number.isFinite(el.duration) ? el.duration * 1000 : 0;
+}
+
+function mediaName(id) {
+  const m = mediaById(id);
+  return m ? m.name : id;
+}
+
+function mediaInUse(id) {
+  return clips.some(c => c.mediaId === id);
+}
+
+// The recording: always the first media entry
+function ensureMainMedia(name) {
+  const durationMs = Math.round((sourceVideo.duration || 0) * 1000);
+  let m = mediaById(MAIN_MEDIA);
+  if (!m) {
+    m = { id: MAIN_MEDIA, name: name || 'Recording', mime: mimeType, hasAudio: true };
+    mediaList.unshift(m);
+  }
+  m.durationMs = durationMs;
+  m.width = sourceVideo.videoWidth;
+  m.height = sourceVideo.videoHeight;
+  if (name) m.name = name;
+  mediaBlobs.set(MAIN_MEDIA, videoBlob);
+}
+
+function waitForMetadata(el) {
+  return new Promise((resolve, reject) => {
+    if (el.readyState >= 1) return resolve();
+    el.addEventListener('loadedmetadata', () => resolve(), { once: true });
+    el.addEventListener('error', () => reject(new Error('This browser cannot play that video')), { once: true });
+  });
+}
+
+// MediaRecorder WebM files report Infinity until Chrome scans to the end
+function finiteDuration(el) {
+  if (Number.isFinite(el.duration)) return Promise.resolve();
+  return new Promise((resolve) => {
+    el.addEventListener('durationchange', function onChange() {
+      if (!Number.isFinite(el.duration)) return;
+      el.removeEventListener('durationchange', onChange);
+      el.currentTime = 0;
+      resolve();
+    });
+    el.currentTime = 1e101;
+  });
+}
+
+function createMediaElement(id, blob) {
+  const el = document.createElement('video');
+  el.preload = 'auto';
+  el.playsInline = true;
+  el.src = URL.createObjectURL(blob);
+  el.style.display = 'none';
+  document.body.appendChild(el);
+  mediaEls.set(id, el);
+  mediaBlobs.set(id, blob);
+  return el;
+}
+
+// Imported media are loaded from IndexedDB when the project opens
+async function loadMediaElements() {
+  for (const m of mediaList) {
+    if (m.id === MAIN_MEDIA || mediaEls.has(m.id)) continue;
+    const blob = await idbGet(`media:${m.id}`).catch(() => null);
+    if (!blob) { console.warn('[MCR media] Missing file for', m.id, m.name); continue; }
+    const el = createMediaElement(m.id, blob);
+    try { await waitForMetadata(el); await finiteDuration(el); } catch (err) { console.warn(err); }
+  }
+}
+
+async function probeAudio(blob) {
+  try {
+    const MB = await import('./lib/mediabunny.min.mjs');
+    const input = new MB.Input({ source: new MB.BlobSource(blob), formats: MB.ALL_FORMATS });
+    try { return !!(await input.getPrimaryAudioTrack()); } finally { input.dispose(); }
+  } catch {
+    return true; // unknown: assume it has audio, the export checks again
+  }
+}
+
+const VIDEO_FILE_RE = /\.(mp4|webm|mov|mkv|m4v)$/i;
+
+function isVideoFile(f) {
+  return (f.type || '').startsWith('video/') || VIDEO_FILE_RE.test(f.name || '');
+}
+
+// Adds a video to the media bin (not to the timeline). Not an undo step:
+// the file stays in the bin until the user removes it
+async function importMedia(blob, name = '') {
+  const type = blob.type || (/\.webm$/i.test(name) ? 'video/webm' : /\.mov$/i.test(name) ? 'video/quicktime' : 'video/mp4');
+  if (!type.startsWith('video/')) throw new Error(`"${name || 'That file'}" is not a video.`);
+  const typed = blob.type === type ? blob : new Blob([blob], { type });
+  const id = `m${nextMediaId++}`;
+  const el = createMediaElement(id, typed);
+  try {
+    await waitForMetadata(el);
+    await finiteDuration(el);
+  } catch (err) {
+    el.remove();
+    mediaEls.delete(id);
+    mediaBlobs.delete(id);
+    throw new Error(`Cannot open "${name}": ${err.message}. Convert it to MP4 (H.264) or WebM.`);
+  }
+  const m = {
+    id, name: name || `Video ${id.slice(1)}`, mime: type,
+    durationMs: Math.round(el.duration * 1000), width: el.videoWidth, height: el.videoHeight,
+    hasAudio: await probeAudio(typed),
+  };
+  await idbPut(`media:${id}`, typed);
+  mediaList.push(m);
+  buildThumbnails(id);
+  projectChanged();
+  return m;
+}
+
+// Only media no clip uses can leave the bin
+function removeMedia(id) {
+  if (id === MAIN_MEDIA) throw new Error('The recording cannot be removed from the bin');
+  if (mediaInUse(id)) throw new Error('That video is on the timeline; delete its clips first');
+  const i = mediaList.findIndex(m => m.id === id);
+  if (i < 0) throw new Error(`No media with id "${id}"`);
+  mediaList.splice(i, 1);
+  projectChanged();
+}
+
+async function clearMediaAssets() {
+  const db = await openDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('recordings', 'readwrite');
+    const store = tx.objectStore('recordings');
+    const req = store.getAllKeys();
+    req.onsuccess = () => {
+      for (const k of req.result) if (typeof k === 'string' && k.startsWith('media:')) store.delete(k);
+    };
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// --- Thumbnails (filmstrip on the video track) ---
+
+const THUMB_W = 96;
+const THUMB_MAX = 60;
+
+async function buildThumbnails(id) {
+  const blob = mediaBlobs.get(id);
+  if (!blob || mediaThumbs.has(id)) return;
+  const entry = { stepMs: 1000, urls: [] };
+  mediaThumbs.set(id, entry);
+  const v = document.createElement('video');
+  v.muted = true;
+  v.preload = 'auto';
+  v.src = URL.createObjectURL(blob);
+  try {
+    await waitForMetadata(v);
+    await finiteDuration(v);
+    const dur = v.duration * 1000;
+    const count = Math.max(1, Math.min(THUMB_MAX, Math.ceil(dur / 1000)));
+    entry.stepMs = dur / count;
+    const c = document.createElement('canvas');
+    c.width = THUMB_W;
+    c.height = Math.max(1, Math.round(THUMB_W * (v.videoHeight || 9) / (v.videoWidth || 16)));
+    const g = c.getContext('2d');
+    for (let i = 0; i < count; i++) {
+      await new Promise(r => {
+        v.addEventListener('seeked', r, { once: true });
+        v.currentTime = Math.min(v.duration - 0.05, (i + 0.5) * entry.stepMs / 1000);
+      });
+      g.drawImage(v, 0, 0, c.width, c.height);
+      entry.urls[i] = c.toDataURL('image/jpeg', 0.6);
+      if (i % 6 === 5 || i === count - 1) scheduleTimelineRender();
+    }
+  } catch (err) {
+    console.warn('[MCR media] Thumbnails failed for', id, err);
+  } finally {
+    URL.revokeObjectURL(v.src);
+  }
+}
+
+function thumbAt(mediaId, srcMs) {
+  const t = mediaThumbs.get(mediaId);
+  if (!t || !t.urls.length) return null;
+  const i = Math.max(0, Math.min(t.urls.length - 1, Math.floor(srcMs / t.stepMs)));
+  return t.urls[i] || null;
+}
+
+// --- Clips: model ---
+
+function clipLen(c) {
+  return (c.out - c.in) / c.speed;
+}
+
+function programDurationMs() {
+  return clips.reduce((acc, c) => acc + clipLen(c), 0);
+}
+
+// [{ clip, index, start, end }] in program time
+function clipLayout() {
+  let t = 0;
+  return clips.map((clip, index) => {
+    const start = t;
+    t += clipLen(clip);
+    return { clip, index, start, end: t };
+  });
+}
+
+function clipById(id) {
+  return clips.find(c => c.id === id) || null;
+}
+
+function clipStartMs(clip) {
+  let t = 0;
+  for (const c of clips) {
+    if (c === clip) return t;
+    t += clipLen(c);
+  }
+  return t;
+}
+
+// Program time → { clip, index, start, srcMs, mediaId } (clamped to the sequence)
+function locate(pMs) {
+  if (!clips.length) return null;
+  let t = 0;
+  for (let i = 0; i < clips.length; i++) {
+    const c = clips[i], len = clipLen(c);
+    if (pMs < t + len || i === clips.length - 1) {
+      const local = Math.min(Math.max(0, pMs - t), len);
+      // The last instant of a clip shows its final frame, not the next file's first
+      const srcMs = Math.min(c.out - 1, c.in + local * c.speed);
+      return { clip: c, index: i, start: t, srcMs, mediaId: c.mediaId };
+    }
+    t += len;
+  }
+  return null;
+}
+
+// Source time of a media → program time where it first plays (null if not on the timeline)
+function toProgramMs(mediaId, srcMs) {
+  let t = 0;
+  for (const c of clips) {
+    if (c.mediaId === mediaId && srcMs >= c.in && srcMs < c.out) return t + (srcMs - c.in) / c.speed;
+    t += clipLen(c);
+  }
+  return null;
+}
+
+// Like toProgramMs, but a time that is not on the timeline goes to the nearest
+// point that is (the start of the next kept stretch, else the end of the last one)
+function toProgramMsNear(mediaId, srcMs) {
+  const exact = toProgramMs(mediaId, srcMs);
+  if (exact !== null) return exact;
+  let best = null, bestD = Infinity, t = 0;
+  for (const c of clips) {
+    const len = clipLen(c);
+    if (c.mediaId === mediaId) {
+      const cand = srcMs < c.in ? [c.in, t] : [c.out, t + len];
+      const d = Math.abs(cand[0] - srcMs);
+      if (d < bestD) { bestD = d; best = cand[1]; }
+    }
+    t += len;
+  }
+  return best ?? 0;
+}
+
+// A source-time range of one media → where it shows on the timeline: the
+// first clip that plays it, extended through the clips right after it that
+// keep playing the same footage. Null when none of it is on the timeline.
+function spanToProgram(mediaId, s, e) {
+  const lay = clipLayout();
+  for (let i = 0; i < lay.length; i++) {
+    const { clip: c, start } = lay[i];
+    if (c.mediaId !== mediaId || e <= c.in || s >= c.out) continue;
+    const ps = start + (Math.max(s, c.in) - c.in) / c.speed;
+    let pe = start + (Math.min(e, c.out) - c.in) / c.speed;
+    let prev = c;
+    for (let j = i + 1; j < lay.length; j++) {
+      const n = lay[j].clip;
+      if (n.mediaId !== mediaId || n.in < prev.in || n.in >= e || e <= prev.out) break;
+      pe = lay[j].start + (Math.min(e, n.out) - n.in) / n.speed;
+      prev = n;
+    }
+    return { ps, pe, clip: c };
+  }
+  return null;
+}
+
+function normalizeClip(c) {
+  const dur = mediaDurationMs(c.mediaId) || Infinity;
+  c.in = Math.max(0, Math.round(Number(c.in) || 0));
+  c.out = Math.round(Number.isFinite(Number(c.out)) ? Number(c.out) : dur);
+  c.out = Math.min(dur, c.out);
+  if (c.out - c.in < MIN_CLIP_MS) {
+    c.in = Math.max(0, Math.min(c.in, dur - MIN_CLIP_MS));
+    c.out = Math.min(dur, c.in + MIN_CLIP_MS);
+  }
+  const sp = Number(c.speed);
+  c.speed = Number.isFinite(sp) && sp > 0 ? Math.round(Math.min(SPEED_MAX, Math.max(SPEED_MIN, sp)) * 100) / 100 : 1;
+  const vol = Number(c.volume);
+  c.volume = Number.isFinite(vol) ? Math.round(Math.min(VOLUME_MAX, Math.max(0, vol)) * 100) / 100 : 1;
+  return c;
+}
+
+function makeClip(p) {
+  if (!mediaById(p.mediaId)) throw new Error(`No media with id "${p.mediaId}"`);
+  return normalizeClip({ id: `v${nextClipId++}`, mediaId: p.mediaId, in: p.in ?? 0, out: p.out, speed: p.speed ?? 1, volume: p.volume ?? 1 });
+}
+
+// Old projects stored cuts / speed-ups as "segments" over the recording:
+// turn them into the equivalent clips (1× stretches + sped-up ones, cuts dropped)
+function clipsFromSegments(segs, durMs) {
+  const out = [];
+  let pos = 0;
+  for (const sg of [...segs].sort((a, b) => a.start - b.start)) {
+    if (sg.start > pos) out.push({ in: pos, out: sg.start, speed: 1 });
+    if (sg.speed > 0) out.push({ in: sg.start, out: sg.end, speed: sg.speed });
+    pos = Math.max(pos, sg.end);
+  }
+  if (pos < durMs) out.push({ in: pos, out: durMs, speed: 1 });
+  return out.filter(c => c.out - c.in >= 1).map(c => makeClip({ mediaId: MAIN_MEDIA, ...c }));
+}
+
+// Called once the recording's duration is known
+function initSequence(sourceName) {
+  ensureMainMedia(sourceName);
+  const durMs = mediaDurationMs(MAIN_MEDIA);
+  if (!clips.length && legacySegments) {
+    clips = clipsFromSegments(legacySegments, durMs);
+    legacySegments = null;
+  }
+  if (!clips.length) clips = [makeClip({ mediaId: MAIN_MEDIA, in: 0, out: durMs })];
+  for (const c of clips) normalizeClip(c);
+  buildThumbnails(MAIN_MEDIA);
+  for (const m of mediaList) if (m.id !== MAIN_MEDIA) buildThumbnails(m.id);
+}
+
+let legacySegments = null; // segments of a project saved before clips existed
+
+// --- Clips: edits (each one undoable) ---
+
+function insertClip({ mediaId, in: inMs = 0, out, speed, volume, index, atMs }) {
+  const c = makeClip({ mediaId, in: inMs, out, speed, volume });
+  pushHistory();
+  let i = clips.length;
+  if (Number.isInteger(index)) i = Math.max(0, Math.min(clips.length, index));
+  else if (Number.isFinite(atMs)) i = insertionIndexAt(atMs, true);
+  clips.splice(i, 0, c);
+  selectedClipId = c.id;
+  projectChanged();
+  return c;
+}
+
+// Index where something dropped at program time pMs goes. split=true cuts the
+// clip under pMs in two (insert exactly there); otherwise the nearest boundary
+function insertionIndexAt(pMs, split = false) {
+  const lay = clipLayout();
+  for (const l of lay) {
+    if (pMs < l.end) {
+      if (split && pMs - l.start > MIN_CLIP_MS && l.end - pMs > MIN_CLIP_MS) {
+        splitClipNoHistory(l.clip, pMs - l.start);
+        return l.index + 1;
+      }
+      return pMs - l.start < (l.end - l.start) / 2 ? l.index : l.index + 1;
+    }
+  }
+  return clips.length;
+}
+
+function splitClipNoHistory(c, localMs) {
+  const at = Math.round(c.in + localMs * c.speed);
+  if (at - c.in < MIN_CLIP_MS || c.out - at < MIN_CLIP_MS) throw new Error('Too close to the edge of the clip to split there');
+  const right = { ...c, id: `v${nextClipId++}`, in: at };
+  c.out = at;
+  clips.splice(clips.indexOf(c) + 1, 0, right);
+  return right;
+}
+
+// Splits the clip under program time pMs; returns the right-hand part
+function splitClipAt(pMs) {
+  const loc = locate(pMs);
+  if (!loc) throw new Error('The timeline is empty');
+  const local = pMs - loc.start;
+  const at = Math.round(loc.clip.in + local * loc.clip.speed);
+  if (at - loc.clip.in < MIN_CLIP_MS || loc.clip.out - at < MIN_CLIP_MS) {
+    throw new Error('Move the playhead inside a clip (not on its edge) to split it');
+  }
+  pushHistory();
+  const right = splitClipNoHistory(loc.clip, local);
+  selectedClipId = right.id;
+  projectChanged();
+  return right;
+}
+
+function updateClip(id, patch) {
+  const c = clipById(id);
+  if (!c) throw new Error(`No clip with id "${id}"`);
+  pushHistory();
+  Object.assign(c, stripUndefined(patch), { id, mediaId: c.mediaId });
+  normalizeClip(c);
+  projectChanged();
+  return c;
+}
+
+function removeClip(id) {
+  const i = clips.findIndex(c => c.id === id);
+  if (i < 0) throw new Error(`No clip with id "${id}"`);
+  if (clips.length === 1) throw new Error('The timeline needs at least one clip');
+  pushHistory();
+  clips.splice(i, 1);
+  if (selectedClipId === id) selectedClipId = clips[Math.min(i, clips.length - 1)].id;
+  projectChanged();
+}
+
+function moveClip(id, toIndex) {
+  const i = clips.findIndex(c => c.id === id);
+  if (i < 0) throw new Error(`No clip with id "${id}"`);
+  const j = Math.max(0, Math.min(clips.length - 1, toIndex));
+  if (i === j) return clips[i];
+  pushHistory();
+  const [c] = clips.splice(i, 1);
+  clips.splice(j, 0, c);
+  projectChanged();
+  return c;
+}
+
+function duplicateClip(id) {
+  const i = clips.findIndex(c => c.id === id);
+  if (i < 0) throw new Error(`No clip with id "${id}"`);
+  pushHistory();
+  const copy = { ...clips[i], id: `v${nextClipId++}` };
+  clips.splice(i + 1, 0, copy);
+  selectedClipId = copy.id;
+  projectChanged();
+  return copy;
+}
+
+// Cut (speed 0) or speed up / slow down a source-time range of one media,
+// wherever it plays on the timeline (the old "segment" edit, used by Claude
+// and by "Speed up idle parts"). Returns the clips that now cover the range.
+function applySourceRange(mediaId, start, end, speed, { history = true } = {}) {
+  start = Math.round(start);
+  end = Math.round(end);
+  if (end - start < MIN_CLIP_MS) throw new Error('The range is too short');
+  if (!clips.some(c => c.mediaId === mediaId && start < c.out && end > c.in)) {
+    throw new Error('That range is not on the timeline');
+  }
+  if (history) pushHistory();
+  // Split the clips that straddle the range edges
+  const pieces = new Set(); // ids of the parts this edit cut, which may be rejoined
+  for (const edge of [start, end]) {
+    for (const c of [...clips]) {
+      if (c.mediaId === mediaId && edge - c.in >= 1 && c.out - edge >= 1) {
+        const right = { ...c, id: `v${nextClipId++}`, in: edge };
+        c.out = edge;
+        clips.splice(clips.indexOf(c) + 1, 0, right);
+        pieces.add(c.id).add(right.id);
+      }
+    }
+  }
+  const inside = clips.filter(c => c.mediaId === mediaId && c.in >= start && c.out <= end);
+  if (speed === 0) {
+    if (inside.length === clips.length) throw new Error('That would cut the whole video');
+    clips = clips.filter(c => !inside.includes(c));
+  } else {
+    for (const c of inside) c.speed = speed;
+  }
+  mergeAdjacentClips(pieces);
+  if (history) projectChanged();
+  return speed === 0 ? [] : clips.filter(c => c.mediaId === mediaId && c.in < end && c.out > start);
+}
+
+// Neighbouring pieces a range edit cut that still continue the same footage
+// with the same settings become one clip again (splits made by hand stay)
+function mergeAdjacentClips(pieces) {
+  for (let i = clips.length - 1; i > 0; i--) {
+    const a = clips[i - 1], b = clips[i];
+    if (pieces.has(a.id) && pieces.has(b.id) && a.mediaId === b.mediaId && a.out === b.in && a.speed === b.speed && a.volume === b.volume) {
+      a.out = b.out;
+      if (selectedClipId === b.id) selectedClipId = a.id;
+      clips.splice(i, 1);
+    }
+  }
+}
+
+// --- Where "now" is, for things added at the playhead ---
+
+function playheadAnchor() {
+  const loc = locate(playheadMs);
+  return loc ? { mediaId: loc.mediaId, srcMs: Math.round(loc.srcMs), clip: loc.clip } : { mediaId: MAIN_MEDIA, srcMs: 0, clip: null };
+}
+
+// --- Audio routing (preview + real-time export fallback) ---
+// Each media element goes through its own gain node, so clip volume can go
+// above 100 % and the real-time export can capture every clip's sound
+
+const mediaGains = new Map();
+
+function mediaGain(id) {
+  if (mediaGains.has(id)) return mediaGains.get(id);
+  const el = mediaEl(id);
+  if (!el) return null;
+  ensureAudioCapture();
+  const node = id === MAIN_MEDIA ? mainGainNode : audioCtx.createMediaElementSource(el);
+  let gain = node;
+  if (id !== MAIN_MEDIA) {
+    gain = audioCtx.createGain();
+    node.connect(gain);
+    gain.connect(audioCtx.destination);
+    gain.connect(audioExportDestination);
+  }
+  mediaGains.set(id, gain);
+  return gain;
+}
+
+// Speed-ups and slow motion are silent (as in the export): pitch-shifted
+// demo audio sounds broken, and the export has no time-stretching yet
+function applyClipAudio(c) {
+  const el = mediaEl(c.mediaId);
+  if (!el) return;
+  const g = mediaGain(c.mediaId);
+  const v = c.speed === 1 ? c.volume : 0;
+  if (g) g.gain.value = v;
+  else el.volume = Math.min(1, v);
+}
+
+// --- Player ---
+
+let playingClip = null;
+
+function isSequencePlaying() {
+  return !!playingClip;
+}
+
+function startClipPlayback(c, srcMs) {
+  const el = mediaEl(c.mediaId);
+  for (const [id, other] of [[MAIN_MEDIA, sourceVideo], ...mediaEls]) {
+    if (other !== el && !other.paused) other.pause();
+  }
+  playingClip = c;
+  if (Math.abs(el.currentTime * 1000 - srcMs) > 40) el.currentTime = srcMs / 1000;
+  el.playbackRate = Math.min(16, Math.max(0.0625, c.speed));
+  applyClipAudio(c);
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const p = el.play();
+  if (p && p.catch) p.catch(() => {});
+}
+
+function playSequence() {
+  if (!clips.length) return;
+  if (playheadMs >= programDurationMs() - 30) playheadMs = 0;
+  const loc = locate(playheadMs);
+  startClipPlayback(loc.clip, loc.srcMs);
+}
+
+function pauseSequence() {
+  if (playingClip) {
+    const el = mediaEl(playingClip.mediaId);
+    if (el && !el.paused) el.pause();
+  }
+  playingClip = null;
+}
+
+// Called every animation frame while playing: advances the playhead from the
+// playing element's clock and hands over to the next clip at the boundary.
+// Returns false when the sequence reached its end.
+function tickSequence() {
+  const c = playingClip;
+  if (!c) return false;
+  const el = mediaEl(c.mediaId);
+  const src = el.currentTime * 1000;
+  const start = clipStartMs(c);
+  if (!clips.includes(c)) { pauseSequence(); return false; }
+  const i = clips.indexOf(c);
+  const next = clips[i + 1];
+  if (src >= c.out - 8 || el.ended) {
+    if (!next) {
+      pauseSequence();
+      playheadMs = programDurationMs();
+      el.currentTime = Math.max(0, (c.out - 1) / 1000);
+      return false;
+    }
+    playheadMs = start + clipLen(c);
+    startClipPlayback(next, next.in);
+    return true;
+  }
+  playheadMs = start + Math.max(0, src - c.in) / c.speed;
+  // Warm up the next clip's file so the hand-over doesn't stall
+  if (next && next.mediaId !== c.mediaId && (c.out - src) / c.speed < 600) {
+    const nel = mediaEl(next.mediaId);
+    if (nel && nel.paused && Math.abs(nel.currentTime * 1000 - next.in) > 40 && !nel.seeking) nel.currentTime = next.in / 1000;
+  }
+  return true;
+}
+
+// Positions the right element for program time pMs; resolves once its frame is ready
+function cueSequence(pMs) {
+  playheadMs = Math.max(0, Math.min(programDurationMs(), pMs));
+  const loc = locate(playheadMs);
+  if (!loc) return Promise.resolve(null);
+  const el = mediaEl(loc.mediaId);
+  if (!el) return Promise.resolve(loc);
+  const t = loc.srcMs / 1000;
+  if (Math.abs(el.currentTime - t) < 0.001 && el.readyState >= 2 && !el.seeking) return Promise.resolve(loc);
+  return new Promise(resolve => {
+    el.addEventListener('seeked', () => resolve(loc), { once: true });
+    el.currentTime = t;
+  });
+}
+
+// --- Persistence helpers ---
+
+function sequenceSnapshot() {
+  return { mediaList, clips, nextClipId, nextMediaId };
+}
+
+function applySequenceSnapshot(snap) {
+  // Importing is not an undo step: media the snapshot doesn't know stay in the bin
+  if (snap.mediaList) mediaList = [...snap.mediaList, ...mediaList.filter(m => !snap.mediaList.some(x => x.id === m.id))];
+  nextMediaId = Math.max(nextMediaId, snap.nextMediaId || 1);
+  if (snap.clips && snap.clips.length) {
+    clips = snap.clips;
+    legacySegments = null;
+  } else if (!clips.length && snap.segments && snap.segments.length) {
+    legacySegments = snap.segments; // converted once the recording's length is known
+  }
+  nextClipId = Math.max(nextClipId, snap.nextClipId || clips.length + 1);
+  if (selectedClipId && !clipById(selectedClipId)) selectedClipId = null;
+  // Restoring an undo step while the editor is open: durations are known
+  if (sourceVideo.duration && legacySegments) initSequence();
+}

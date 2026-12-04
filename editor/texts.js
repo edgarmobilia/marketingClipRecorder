@@ -8,16 +8,17 @@ let activeTab = 'events';
 
 const textListEl = document.getElementById('textList');
 const textCountEl = document.getElementById('textCount');
-const textMarkersEl = document.getElementById('textMarkers');
 
 // --- CRUD (shared by the UI and the Claude bridge) ---
 
 function addText(params = {}) {
   pushHistory();
-  const nowMs = Math.round((sourceVideo.currentTime || 0) * 1000);
-  const durMs = (sourceVideo.duration || 0) * 1000;
-  const start = params.start ?? nowMs;
-  const o = createOverlay({ ...params, start, end: params.end ?? Math.min(durMs || start + 2500, start + 2500) });
+  // Added at the playhead: belongs to the footage playing there
+  const now = playheadAnchor();
+  const mediaId = params.mediaId || (params.start === undefined ? now.mediaId : MAIN_MEDIA);
+  const durMs = mediaDurationMs(mediaId);
+  const start = params.start ?? now.srcMs;
+  const o = createOverlay({ ...params, mediaId, start, end: params.end ?? Math.min(durMs || start + 2500, start + 2500) });
   overlays.push(o);
   selectedTextId = o.id;
   projectChanged();
@@ -115,7 +116,8 @@ function setupTextPanel() {
   chips.querySelectorAll('.chip').forEach(btn => btn.addEventListener('click', () => {
     const style = btn.dataset.style;
     // Pointing styles start where the last click happened, if there is one nearby
-    const nowMs = (sourceVideo.currentTime || 0) * 1000;
+    const now = playheadAnchor();
+    const nowMs = now.mediaId === MAIN_MEDIA ? now.srcMs : -1e9;
     const near = clicks.filter(c => Math.abs(c.t - nowMs) < 3000).sort((a, b) => Math.abs(a.t - nowMs) - Math.abs(b.t - nowMs))[0];
     const extra = {};
     if ((style === 'callout' || style === 'highlight') && near) {
@@ -135,7 +137,7 @@ function setupTextPanel() {
 function selectText(id, seek = true) {
   selectedTextId = id;
   const o = overlays.find(t => t.id === id);
-  if (o && seek) seekTo(Math.min(o.end, o.start + 400) / 1000);
+  if (o && seek) seekToSource(itemMedia(o), Math.min(o.end, o.start + 400));
   renderTextList();
   renderTextMarkers();
   previewCanvas.classList.toggle('placing', activeTab === 'texts' && !!selectedTextId);
@@ -311,84 +313,10 @@ function bindTextEditor(item, o) {
   $('.t-delete').addEventListener('click', () => removeText(o.id));
 }
 
-// --- Timeline track ---
+// --- Timeline track (drawn by timeline.js) ---
 
 function renderTextMarkers() {
-  textMarkersEl.innerHTML = '';
-  if (!sourceVideo.duration) return;
-  const total = sourceVideo.duration * 1000;
-
-  // Texts and images share this track. Overlapping items go on separate
-  // lanes (greedy, max 3) so none is hidden
-  const items = [...overlays, ...images];
-  const laneEnds = [];
-  const lanes = new Map();
-  for (const o of [...items].sort((a, b) => a.start - b.start)) {
-    let lane = laneEnds.findIndex(end => end <= o.start);
-    if (lane < 0) lane = laneEnds.length < 3 ? laneEnds.length : laneEnds.indexOf(Math.min(...laneEnds));
-    laneEnds[lane] = o.end;
-    lanes.set(o.id, lane);
-  }
-  const laneCount = Math.max(1, laneEnds.length);
-
-  for (const o of overlays) {
-    const bar = document.createElement('div');
-    bar.className = 'text-bar' + (o.id === selectedTextId ? ' active' : '') + (laneCount > 1 ? ' compact' : '');
-    bar.style.left = (o.start / total) * 100 + '%';
-    bar.style.width = Math.max(0.4, ((o.end - o.start) / total) * 100) + '%';
-    bar.style.top = (lanes.get(o.id) / laneCount) * 100 + '%';
-    bar.style.height = `calc(${100 / laneCount}% - 1px)`;
-    bar.title = o.text;
-    bar.textContent = o.text;
-    bar.addEventListener('pointerdown', (e) => startTextBarDrag(e, o));
-    textMarkersEl.appendChild(bar);
-  }
-
-  for (const im of images) {
-    const a = imageAssets.get(im.asset);
-    const bar = document.createElement('div');
-    bar.className = 'text-bar image-bar' + (im.id === selectedImageId ? ' active' : '') + (laneCount > 1 ? ' compact' : '');
-    bar.style.left = (im.start / total) * 100 + '%';
-    bar.style.width = Math.max(0.4, ((im.end - im.start) / total) * 100) + '%';
-    bar.style.top = (lanes.get(im.id) / laneCount) * 100 + '%';
-    bar.style.height = `calc(${100 / laneCount}% - 1px)`;
-    bar.title = a ? a.name || 'Image' : 'Image';
-    bar.textContent = '🖼 ' + bar.title;
-    bar.addEventListener('pointerdown', (e) => startImageBarDrag(e, im));
-    textMarkersEl.appendChild(bar);
-  }
-}
-
-function startTextBarDrag(e, o) {
-  e.stopPropagation();
-  e.preventDefault();
-  pushHistory();
-  switchTab('texts');
-  selectText(o.id, false);
-
-  const startX = e.clientX;
-  const origStart = o.start, len = o.end - o.start;
-  const total = sourceVideo.duration * 1000;
-  const width = timeline.getBoundingClientRect().width;
-  let moved = false;
-
-  const onMove = (ev) => {
-    moved = true;
-    const dt = ((ev.clientX - startX) / width) * total;
-    o.start = Math.round(Math.max(0, Math.min(total - len, origStart + dt)));
-    o.end = o.start + len;
-    renderTextMarkers();
-    if (sourceVideo.paused) seekTo((o.start + Math.min(400, len / 2)) / 1000);
-  };
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
-    if (!moved) { undoStack.pop(); seekTo((o.start + Math.min(400, len / 2)) / 1000); }
-    renderTextList();
-    saveProject();
-  };
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
+  renderTimeline();
 }
 
 // --- Drag the selected text on the preview ---

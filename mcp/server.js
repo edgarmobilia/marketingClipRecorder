@@ -294,7 +294,8 @@ You are the editor/director of short product-demo clips (marketing). The user re
 Prefer making good decisions yourself over asking the user to tweak sliders — then summarise what you changed.
 
 WORKFLOW
-1. get_project (events with element labels, texts, cuts, camera, cursor) and analyze_video (scene changes, frozen stretches).
+1. get_project (events with element labels, texts, timeline clips + cuts, media, camera, cursor) and analyze_video
+   (scene changes, frozen stretches).
 2. get_contact_sheet of the whole clip (rendered=false) to understand the story; get_frame on key moments.
 3. Plan the cut: what is the one message? Which steps matter? What is waiting time?
 4. Apply with apply_edits (many changes, ONE undo step). Then verify with get_contact_sheet / get_frame (rendered=true)
@@ -400,11 +401,25 @@ OPENED VIDEOS (get_project recording.imported = true)
   with open_video and a file path). There are no clicks or cursor track, so the camera stays wide: frame
   moments with add_shot if needed, and use cuts, texts, subtitles and output formats as usual.
 
+TIMELINE, CLIPS AND MEDIA (shared with the human, who edits the same timeline by hand)
+- The final video is the sequence of clips on the video track (get_timeline). A clip plays [in_sec, out_sec) of one
+  media file (the recording "main" or an imported video) at speed (0.1–16) and volume (0–2). Sped-up / slowed clips
+  are silent. Program time = time in the final video (clip start_sec/end_sec).
+- Everything else (events, texts, images, subtitles, shots, add_segment ranges, analyze_video) uses SOURCE time of
+  its media file (default the recording; texts/images take media_id to sit on an imported video). They stay glued to
+  the footage when clips are trimmed, split, reordered or sped up; whatever falls outside every clip is not shown.
+- get_frame / get_contact_sheet / seek take timebase "program" to look at the final cut (use it to verify an edit)
+  or "source" (default) to look at a file's own time.
+- import_media adds a video file to the bin (optionally straight onto the timeline); add_clip / split_clip /
+  update_clip / move_clip / remove_clip edit the track. add_segment is the quick way to cut or speed up a source range.
+- The human may have arranged clips by hand: read get_timeline before restructuring and don't undo their choices
+  without saying so.
+
 Everything is data: never edit the editor's source code to change a look. If something cannot be expressed with the
 tools, say what is missing.
 `.trim();
 
-const server = new McpServer({ name: 'clip-editor', version: '1.3.0' }, { instructions: DIRECTOR_GUIDE });
+const server = new McpServer({ name: 'clip-editor', version: '1.4.0' }, { instructions: DIRECTOR_GUIDE });
 
 const STYLE_HELP =
   'Styles are layout presets with a sober default look: "title" (statement on a solid dark card, left-aligned ' +
@@ -458,6 +473,7 @@ const designFields = {
 const textFields = {
   text: z.string().describe('Text to show; use \\n for line breaks'),
   start_sec: z.number().min(0).describe('When the text appears (seconds)'),
+  media_id: z.string().describe('Media whose source time start/end use (default the recording)'),
   end_sec: z.number().min(0).describe('When the text disappears (seconds)'),
   style: z.enum(['title', 'caption', 'lower-third', 'callout', 'highlight', 'text']),
   x: z.number().min(0).max(1),
@@ -497,9 +513,12 @@ server.registerTool('get_frame', {
   title: 'Get video frame',
   description:
     'Renders one frame of the clip and returns it as an image so you can see it. rendered=true shows the final ' +
-    'output (zoom + texts); rendered=false shows the untouched recording. Also moves the editor playhead there.',
+    'output (zoom + texts); rendered=false shows the untouched footage. Also moves the editor playhead there. ' +
+    'timebase "source" (default): time_sec in the recording (or media_id\'s file); "program": time in the final video.',
   inputSchema: {
-    time_sec: z.number().min(0).describe('Time in seconds'),
+    time_sec: z.number().min(0).optional().describe('Time in seconds (default: the playhead)'),
+    timebase: z.enum(['source', 'program']).optional(),
+    media_id: z.string().optional().describe('With timebase source: an imported video instead of the recording'),
     rendered: z.boolean().optional().describe('Default true'),
     max_width: z.number().int().min(160).max(3840).optional().describe('Default 1280'),
     safe_zones: z.boolean().optional().describe('Shade the area the TikTok / Reels UI covers (9:16 only); never exported'),
@@ -514,6 +533,8 @@ server.registerTool('get_contact_sheet', {
     'for evenly spaced frames. Each cell is labelled with its time.',
   inputSchema: {
     times: z.array(z.number().min(0)).max(48).optional().describe('Seconds; overrides count'),
+    timebase: z.enum(['source', 'program']).optional().describe('program = sample the final video (after cuts / clips)'),
+    media_id: z.string().optional(),
     count: z.number().int().min(1).max(48).optional().describe('Default 12'),
     columns: z.number().int().min(1).max(8).optional().describe('Default 4'),
     rendered: z.boolean().optional().describe('Default true'),
@@ -526,7 +547,7 @@ server.registerTool('get_contact_sheet', {
 server.registerTool('seek', {
   title: 'Move playhead',
   description: 'Moves the editor playhead so the user sees that moment in the preview.',
-  inputSchema: { time_sec: z.number().min(0) },
+  inputSchema: { time_sec: z.number().min(0), timebase: z.enum(['source', 'program']).optional(), media_id: z.string().optional() },
 }, (args) => run(async () => asText(await callEditor('seek', args))));
 
 server.registerTool('update_events', {
@@ -654,7 +675,8 @@ server.registerTool('apply_edits', {
   description:
     'Runs several editor operations in order as ONE undo step. ops: [{ method, params }] where method is any ' +
     'editing tool name (update_events, set_camera, add_text, update_text, update_texts, remove_text, add_segment, ' +
-    'update_segment, remove_segment, add_shot, update_shot, remove_shot, add_image, update_image, remove_image, ' +
+    'add_clip, update_clip, split_clip, move_clip, remove_clip, ' +
+    'add_shot, update_shot, remove_shot, add_image, update_image, remove_image, ' +
     'set_cursor, set_subtitles, ' +
     'update_subtitles, set_subtitle_style) and params its arguments. ' +
     'Returns each result or error; failed ops do not stop the rest.',
@@ -784,6 +806,7 @@ const IMAGE_HELP =
 
 const imageFields = {
   start_sec: z.number().min(0).describe('When the image appears (source seconds)'),
+  media_id: z.string().optional().describe('Media whose source time start/end use (default the recording)'),
   end_sec: z.number().min(0).describe('When it disappears (source seconds)'),
   mode: z.enum(['overlay', 'fullscreen']).describe('overlay (default) or fullscreen cutaway'),
   fit: z.enum(['cover', 'contain']).describe('fullscreen only (default cover)'),
@@ -846,10 +869,11 @@ server.registerTool('remove_image', {
 }, (args) => run(async () => asText(await callEditor('remove_image', args))));
 
 const SEGMENT_HELP =
-  'Segments are in SOURCE time (the recording, as get_project/get_frame use it). speed 0 removes the stretch; ' +
-  'speed 2–16 fast-forwards it (a small "⏩ N×" badge is shown while it plays); speed 0.25–0.9 plays it in slow ' +
-  'motion (no badge — use it to linger on a result). Zooms and texts stay in sync ' +
-  'automatically. Segments cannot overlap. get_project reports output_duration_sec (final length).';
+  'Ranges are in SOURCE time (the recording, as get_project/get_frame use it; media_id for an imported video). ' +
+  'speed 0 removes the stretch; speed 2–16 fast-forwards it (a small "⏩ N×" badge is shown while it plays); ' +
+  'speed 0.25–0.9 plays it in slow motion (no badge — use it to linger on a result). It splits the clips on the ' +
+  'timeline at the range edges and cuts / re-speeds the pieces inside, wherever that footage plays. Zooms and texts ' +
+  'stay in sync automatically. Undo with undo; get_timeline shows the result.';
 
 server.registerTool('find_idle', {
   title: 'Find idle stretches',
@@ -865,30 +889,70 @@ server.registerTool('find_idle', {
 
 server.registerTool('add_segment', {
   title: 'Cut or speed up a stretch',
-  description: `Removes (speed 0), fast-forwards (speed 2–16) or slows down (speed 0.25–0.9) part of the clip. Undoable. ${SEGMENT_HELP}`,
+  description: `Removes (speed 0), fast-forwards (speed 2–16) or slows down (speed 0.25–0.9) part of the footage. Undoable. ${SEGMENT_HELP}`,
   inputSchema: {
     start_sec: z.number().min(0),
     end_sec: z.number().min(0),
     speed: z.number().min(0).max(16).describe('0 = cut, 0.25–0.9 = slow motion, otherwise playback speed (e.g. 4, 8)'),
+    media_id: z.string().optional().describe('Default the recording'),
   },
 }, (args) => run(async () => asText(await callEditor('add_segment', args))));
 
-server.registerTool('update_segment', {
-  title: 'Update a cut / speed-up',
-  description: `Changes the range or speed of a segment by id. ${SEGMENT_HELP}`,
+const CLIP_HELP =
+  'The final video is the clips of the video track played in order. Times in_sec/out_sec are SOURCE time of the ' +
+  'clip\'s media; at_sec / start_sec / end_sec are PROGRAM time (the final video). speed 0.1–16 (≠1 plays silent), ' +
+  'volume 0–2 (1 = as recorded).';
+
+server.registerTool('get_timeline', {
+  title: 'Get timeline',
+  description: `Lists the clips on the video track, the media bin and the cuts of the recording. ${CLIP_HELP}`,
+  inputSchema: {},
+  annotations: { readOnlyHint: true },
+}, () => run(async () => asText(await callEditor('get_timeline', {}))));
+
+server.registerTool('add_clip', {
+  title: 'Add a clip',
+  description: `Puts (part of) a media file on the video track: at the end, at index, or at at_sec (splitting the clip there). ${CLIP_HELP}`,
+  inputSchema: {
+    media_id: z.string(),
+    in_sec: z.number().min(0).optional().describe('Default 0'),
+    out_sec: z.number().min(0).optional().describe('Default the end of the file'),
+    speed: z.number().min(0.1).max(16).optional(),
+    volume: z.number().min(0).max(2).optional(),
+    index: z.number().int().min(0).optional(),
+    at_sec: z.number().min(0).optional().describe('Program time to insert at'),
+  },
+}, (args) => run(async () => asText(await callEditor('add_clip', args))));
+
+server.registerTool('update_clip', {
+  title: 'Update a clip',
+  description: `Trims (in_sec/out_sec), changes speed or volume of a clip by id. ${CLIP_HELP}`,
   inputSchema: {
     id: z.string(),
-    start_sec: z.number().min(0).optional(),
-    end_sec: z.number().min(0).optional(),
-    speed: z.number().min(0).max(16).optional(),
+    in_sec: z.number().min(0).optional(),
+    out_sec: z.number().min(0).optional(),
+    speed: z.number().min(0.1).max(16).optional(),
+    volume: z.number().min(0).max(2).optional(),
   },
-}, (args) => run(async () => asText(await callEditor('update_segment', args))));
+}, (args) => run(async () => asText(await callEditor('update_clip', args))));
 
-server.registerTool('remove_segment', {
-  title: 'Remove a cut / speed-up',
-  description: 'Deletes a segment by id, restoring that stretch at normal speed. Undoable.',
+server.registerTool('split_clip', {
+  title: 'Split a clip',
+  description: 'Splits the clip playing at at_sec (PROGRAM time) in two; returns the new right-hand clip. Undoable.',
+  inputSchema: { at_sec: z.number().min(0) },
+}, (args) => run(async () => asText(await callEditor('split_clip', args))));
+
+server.registerTool('move_clip', {
+  title: 'Reorder a clip',
+  description: 'Moves a clip to another position (0 = first) on the video track. Undoable.',
+  inputSchema: { id: z.string(), index: z.number().int().min(0) },
+}, (args) => run(async () => asText(await callEditor('move_clip', args))));
+
+server.registerTool('remove_clip', {
+  title: 'Remove a clip',
+  description: 'Deletes a clip from the video track; the following clips move up. Undoable.',
   inputSchema: { id: z.string() },
-}, (args) => run(async () => asText(await callEditor('remove_segment', args))));
+}, (args) => run(async () => asText(await callEditor('remove_clip', args))));
 
 server.registerTool('set_cursor', {
   title: 'Set cursor & click effect',
@@ -1105,6 +1169,34 @@ server.registerTool('open_video', {
   const data = (await fs.readFile(file)).toString('base64');
   return asText(await callEditor('open_video', { data, mime, name: path.basename(file) }));
 }));
+
+server.registerTool('import_media', {
+  title: 'Import a video into the media bin',
+  description:
+    'Adds a video file from this computer to the project\'s media bin (the current edit is kept), optionally ' +
+    `straight onto the timeline (at the end, or at at_sec program time). Returns its media id. Max ${OPEN_VIDEO_MAX_MB} MB.`,
+  inputSchema: {
+    path: z.string().describe('Absolute path of the video file'),
+    add_to_timeline: z.boolean().optional(),
+    at_sec: z.number().min(0).optional(),
+  },
+}, (args) => run(async () => {
+  const file = path.resolve(args.path);
+  const mime = VIDEO_MIME[path.extname(file).toLowerCase()];
+  if (!mime) throw new Error(`Unsupported file type "${path.extname(file)}"; use ${Object.keys(VIDEO_MIME).join(', ')}`);
+  const { size } = await fs.stat(file);
+  if (size > OPEN_VIDEO_MAX_MB * 1e6) throw new Error(`The file is ${Math.round(size / 1e6)} MB; the limit is ${OPEN_VIDEO_MAX_MB} MB.`);
+  const data = (await fs.readFile(file)).toString('base64');
+  return asText(await callEditor('import_media', {
+    data, mime, name: path.basename(file), add_to_timeline: args.add_to_timeline, at_sec: args.at_sec,
+  }));
+}));
+
+server.registerTool('remove_media', {
+  title: 'Remove a video from the media bin',
+  description: 'Removes an imported video that no clip uses from the media bin.',
+  inputSchema: { id: z.string() },
+}, (args) => run(async () => asText(await callEditor('remove_media', args))));
 
 // --- Prompts (slash commands in Claude Code) ---
 

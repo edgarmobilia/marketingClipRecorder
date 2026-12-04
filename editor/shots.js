@@ -46,18 +46,7 @@ function removeShot(id) {
   projectChanged();
 }
 
-// Shown on the timeline next to cuts so the user sees what the director did
+// Shown on the timeline's Camera track (timeline.js)
 function renderShotMarkers() {
-  if (!sourceVideo.duration) return;
-  const total = sourceVideo.duration * 1000;
-  for (const sh of shots) {
-    const band = document.createElement('div');
-    band.className = 'segment-band shot';
-    band.style.left = (sh.start / total) * 100 + '%';
-    band.style.width = ((sh.end - sh.start) / total) * 100 + '%';
-    band.title = `Camera shot ${sh.scale === 1 ? 'wide' : sh.scale.toFixed(1) + '×'} · ${fmtTime(sh.start / 1000)} – ${fmtTime(sh.end / 1000)}`;
-    band.innerHTML = `<span class="seg-label">🎥 ${sh.scale === 1 ? 'wide' : sh.scale.toFixed(1) + '×'}</span>`;
-    band.addEventListener('pointerdown', e => { e.stopPropagation(); seekTo(sh.start / 1000); });
-    segmentMarkersEl.appendChild(band);
-  }
+  renderTimeline();
 }

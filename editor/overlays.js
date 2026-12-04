@@ -342,7 +342,7 @@ function toCanvasPoint(o, view) {
 
 function drawOverlays(c, tMs, view) {
   for (const o of overlays) {
-    if (tMs < o.start || tMs > o.end) continue;
+    if (tMs < o.start || tMs > o.end || !onFrameMedia(o)) continue;
     drawOverlay(c, o, tMs, view);
   }
 }

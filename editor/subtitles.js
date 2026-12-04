@@ -55,7 +55,9 @@ function sortSubtitles() {
 }
 
 function makeCue(p) {
-  return normalizeCue({ id: `c${nextSubtitleId++}`, start: p.start, end: p.end, text: p.text, words: p.words });
+  const cue = normalizeCue({ id: `c${nextSubtitleId++}`, start: p.start, end: p.end, text: p.text, words: p.words });
+  if (p.mediaId && p.mediaId !== MAIN_MEDIA) cue.mediaId = p.mediaId;
+  return cue;
 }
 
 // Replaces the whole track, or only the cues inside [from, to] (ms)
@@ -121,7 +123,7 @@ function cueWords(c) {
 }
 
 function activeCue(tMs) {
-  for (const c of subtitles) if (tMs >= c.start && tMs < c.end) return c;
+  for (const c of subtitles) if (tMs >= c.start && tMs < c.end && onFrameMedia(c)) return c;
   return null;
 }
 
@@ -250,11 +252,13 @@ function srtTime(ms) {
 function subtitlesToSrt() {
   const out = [];
   for (const c of subtitles) {
-    const a = toOutputMs(c.start), b = toOutputMs(c.end);
-    if (b - a < 50 || !c.text) continue;  // entirely inside a cut
-    out.push(`${out.length + 1}\n${srtTime(a)} --> ${srtTime(b)}\n${c.text}\n`);
+    const span = spanToProgram(itemMedia(c), c.start, c.end);
+    if (!span || span.pe - span.ps < 50 || !c.text) continue;  // not on the timeline
+    out.push({ a: span.ps, b: span.pe, text: c.text });
   }
-  return out.join('\n');
+  // Clips may be reordered: list the cues in the order they play
+  return out.sort((x, y) => x.a - y.a)
+    .map((q, i) => `${i + 1}\n${srtTime(q.a)} --> ${srtTime(q.b)}\n${q.text}\n`).join('\n');
 }
 
 // SRT / VTT → cues (source time = the file's times; meant for the untouched video)
@@ -287,13 +291,12 @@ function downloadSrt(label = '') {
 
 const subtitleListEl = document.getElementById('subtitleList');
 const subtitleCountEl = document.getElementById('subtitleCount');
-const subtitleMarkersEl = document.getElementById('subtitleMarkers');
 
 function setupSubtitlesPanel() {
   document.getElementById('subAddBtn').addEventListener('click', () => {
-    const now = Math.round((sourceVideo.currentTime || 0) * 1000);
+    const now = playheadAnchor();
     pushHistory();
-    const c = makeCue({ start: now, end: now + 2000, text: 'Subtitle' });
+    const c = makeCue({ start: now.srcMs, end: now.srcMs + 2000, text: 'Subtitle', mediaId: now.mediaId });
     subtitles.push(c);
     sortSubtitles();
     selectedSubtitleId = c.id;
@@ -381,7 +384,7 @@ function renderSubtitlePanel() {
       </div>` : ''}`;
     item.querySelector('.event-head').addEventListener('click', () => {
       selectedSubtitleId = selected ? null : c.id;
-      if (!selected) seekTo((c.start + 50) / 1000);
+      if (!selected) seekToSource(itemMedia(c), c.start + 50);
       renderSubtitlePanel();
       renderSubtitleMarkers();
     });
@@ -403,25 +406,7 @@ function renderSubtitlePanel() {
 }
 
 function renderSubtitleMarkers() {
-  subtitleMarkersEl.innerHTML = '';
-  if (!sourceVideo.duration) return;
-  const total = sourceVideo.duration * 1000;
-  for (const c of subtitles) {
-    const bar = document.createElement('div');
-    bar.className = 'subtitle-bar' + (c.id === selectedSubtitleId ? ' active' : '');
-    bar.style.left = (c.start / total) * 100 + '%';
-    bar.style.width = Math.max(0.2, ((c.end - c.start) / total) * 100) + '%';
-    bar.title = c.text;
-    bar.addEventListener('click', (e) => {
-      e.stopPropagation();
-      selectedSubtitleId = c.id;
-      switchTab('subtitles');
-      seekTo((c.start + 50) / 1000);
-      renderSubtitlePanel();
-      renderSubtitleMarkers();
-    });
-    subtitleMarkersEl.appendChild(bar);
-  }
+  renderTimeline();
 }
 
 // --- Audio for transcription ---
