@@ -571,8 +571,17 @@ function onFrameMedia(o) {
 function renderFrame(pSec, opts = {}) {
   const loc = locate(pSec * 1000);
   if (!loc) return;
-  if (loc.trans) drawTransitionFrame(loc, opts);
-  else drawFrameAt(loc, opts);
+  composeFrame(loc, pSec * 1000, opts);
+}
+
+// One frame of the final video: the clip (or a transition), then the effects
+// track, then the preview-only guides on top
+function composeFrame(loc, pMs, { raw = false, guides = false, source = null, sources = null } = {}) {
+  if (loc.trans) drawTransitionFrame(loc, { raw, sources });
+  else drawFrameAt(loc, { raw, source });
+  if (raw) return;
+  applyEffects(pMs);
+  if (guides === 'always' || (guides && showSafeZones)) drawSafeZoneGuide(previewCanvas.width, previewCanvas.height);
 }
 
 // at: { mediaId, srcMs, clip? } — one moment of one media file.
@@ -749,6 +758,7 @@ async function loadData() {
 
   // Reopening the editor for the same recording restores all edits
   // (zoom tweaks, texts); a new recording starts from its fresh event log
+  await loadFxLibrary(); // recipes created earlier, in any project
   if (data.mcrEditorFresh) {
     chrome.storage.session.remove('mcrEditorFresh');
     await idbPut('project', null);
@@ -770,6 +780,7 @@ function snapshot() {
     clicks, overlays, cameraOptions, nextOverlayId, cursorFx, shots, nextShotId,
     subtitles, subtitleStyle, nextSubtitleId, images, nextImageId, nextAssetId,
     ...sequenceSnapshot(),
+    ...fxSnapshot(),
   }));
 }
 
@@ -780,6 +791,7 @@ function applySnapshot(snap) {
   const frame = { ...cameraOptions.frame, ...(snap.cameraOptions && snap.cameraOptions.frame) };
   Object.assign(cameraOptions, snap.cameraOptions, { frame });
   applySequenceSnapshot(snap);
+  applyFxSnapshot(snap);
   shots = snap.shots || [];
   nextShotId = snap.nextShotId || shots.length + 1;
   cursorFx = { ...CURSOR_DEFAULTS, ...snap.cursorFx };
@@ -838,6 +850,7 @@ function projectChanged() {
   renderImageList();
   renderClipPanel();
   renderAudioPanel();
+  renderFxPanel();
   renderMediaPanel();
   renderCursorPanel();
   renderSubtitlePanel();
@@ -1276,7 +1289,7 @@ async function openVideoFile(blob, name = '', reloadDelayMs = 0) {
 }
 
 function hasEdits() {
-  return overlays.length || images.length || audioClips.length || clips.length > 1 || mediaList.length > 1 || shots.length || subtitles.length || undoStack.length;
+  return overlays.length || images.length || audioClips.length || effectItems.length || clips.length > 1 || mediaList.length > 1 || shots.length || subtitles.length || undoStack.length;
 }
 
 async function pickAndOpen(file) {

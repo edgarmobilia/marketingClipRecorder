@@ -242,10 +242,7 @@ async function renderVideoFrames(MB, videoTracks, videoSource, job) {
       const { loc, frames } = plan[n];
       const sources = [];
       for (const f of frames) sources.push(await nextSample(f.clip));
-      if (sources.every(Boolean)) {
-        if (loc.trans) drawTransitionFrame(loc, { sources });
-        else drawFrameAt(loc, { source: sources[0] });
-      }
+      if (sources.every(Boolean)) composeFrame(loc, n * 1000 / EXPORT_FPS, loc.trans ? { sources } : { source: sources[0] });
       await videoSource.add(n / EXPORT_FPS, 1 / EXPORT_FPS);
       await finishStreams();
       if (n % 10 === 0) setExportProgress(n / frameCount * 0.98);

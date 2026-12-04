@@ -48,6 +48,8 @@ const TRACKS = [
     add: () => { switchTab('subtitles'); document.getElementById('subAddBtn').click(); } },
   { key: 'camera', label: 'Camera', icon: '🎥', tip: 'Zooms on clicks and director shots — open the Zooms tab',
     add: () => switchTab('events') },
+  { key: 'effect', label: 'Effects', icon: '✨', tip: 'Add a look or an effect (FX tab)',
+    add: () => switchTab('fx') },
   { key: 'video', label: 'Video', icon: '🎞', tip: 'Import videos into the media bin',
     add: () => { switchTab('media'); document.getElementById('mediaInput').click(); } },
   { key: 'audio', label: 'Audio', icon: '🎵', tip: 'Import music or sound effects',
@@ -113,6 +115,14 @@ function trackItems(key) {
     push('image', im, im.start, im.end, (a && a.name) || 'Image', { active: im.id === selectedImageId });
   }
   if (key === 'sub') for (const c of subtitles) push('sub', c, c.start, c.end, c.text, { active: c.id === selectedSubtitleId });
+  if (key === 'effect') {
+    for (const e of effectItems) {
+      const r = effectRegistry[e.effect] || {};
+      out.push({ kind: 'effect', obj: e, ps: e.start, pe: e.end, clip: null,
+        label: `${r.icon || '✨'} ${r.label || e.effect}${e.intensity !== 1 ? ` ${Math.round(e.intensity * 100)}%` : ''}`,
+        active: e.id === selectedEffectId });
+    }
+  }
   if (key === 'audio') {
     for (const a of audioClips) {
       out.push({ kind: 'audio', obj: a, ps: a.start, pe: a.start + audioClipLen(a), clip: null,
@@ -169,6 +179,7 @@ function drawTimeline() {
         hint.className = 'tl-empty';
         hint.textContent = t.key === 'camera' ? 'No zooms or shots'
           : t.key === 'audio' ? 'No music or sounds — import them in Media and drop them here'
+          : t.key === 'effect' ? 'No effects — pick one in the FX tab'
           : `No ${t.label.toLowerCase()} — press + to add one at the playhead`;
         row.appendChild(hint);
       }
@@ -374,6 +385,14 @@ function itemBar(it, lanes, laneH = LANE_H) {
       `<b class="tl-fade r" style="right:${msToX(a.fadeOut)}px" title="Drag to fade out"></b>`);
     bar.addEventListener('contextmenu', e => openAudioMenu(e, a));
   }
+  if (it.kind === 'effect') {
+    const fx = it.obj;
+    bar.insertAdjacentHTML('beforeend',
+      `<b class="tl-fade l" style="left:${msToX(fx.fadeIn)}px" title="Drag to fade in"></b>` +
+      `<b class="tl-fade r" style="right:${msToX(fx.fadeOut)}px" title="Drag to fade out"></b>`);
+    bar.title = `${it.label}\nDrag to move · edges: length · yellow dots: fade in / out · right-click for options`;
+    bar.addEventListener('contextmenu', ev => openEffectMenu(ev, fx));
+  }
   bar.addEventListener('pointerdown', e => startItemDrag(e, it));
   if (it.kind === 'zoom') {
     bar.addEventListener('dblclick', () => {
@@ -461,6 +480,7 @@ function selectItem(it) {
   else if (it.kind === 'sub') { selectedSubtitleId = it.obj.id; switchTab('subtitles'); renderSubtitlePanel(); }
   else if (it.kind === 'shot') { selectedShotId = it.obj.id; }
   else if (it.kind === 'zoom') { selectedClickIdx = it.index; switchTab('events'); renderClickList(); }
+  else if (it.kind === 'effect') { selectedEffectId = it.obj.id; switchTab('fx'); renderFxPanel(); }
   else if (it.kind === 'audio') { selectedAudioClipId = it.obj.id; switchTab('cuts'); renderAudioPanel(); syncClipTools(); }
   tlFocus = it.kind;
   renderTimeline();
@@ -481,7 +501,7 @@ function startItemDrag(e, it) {
   const speed = it.clip ? it.clip.speed : 1;
   const orig = it.kind === 'zoom'
     ? { t: o.t, zoomOffset: o.zoomOffset || 0, zoomInDuration: o.zoomInDuration, zoomOutDuration: o.zoomOutDuration }
-    : it.kind === 'audio' ? { ...o }
+    : it.kind === 'audio' || it.kind === 'effect' ? { ...o }
     : { start: o.start, end: o.end, mediaId: itemMedia(o) };
   const startX = e.clientX;
   const targets = snapTargets(o);
@@ -522,6 +542,32 @@ function startItemDrag(e, it) {
       normalizeAudioClip(o);
       drawTimeline();
       if (!isSequencePlaying() && (mode === 'move' || mode === 'start')) seekTo(o.start / 1000);
+      return;
+    }
+    if (it.kind === 'effect') {
+      // Effects live in program time, like sounds
+      const len = orig.end - orig.start;
+      if (mode === 'move') {
+        let ps = Math.max(0, it.ps + dxMs);
+        const a = snapMs(ps, targets), b = snapMs(ps + len, targets);
+        if (a.snapped !== null) ps = a.ms;
+        else if (b.snapped !== null) ps = b.ms - len;
+        showSnap(a.snapped ?? b.snapped);
+        o.start = Math.round(Math.max(0, ps));
+        o.end = o.start + len;
+      } else if (mode === 'start') {
+        const s = snapMs(it.ps + dxMs, targets);
+        showSnap(s.snapped);
+        o.start = Math.round(Math.max(0, Math.min(orig.end - 100, s.ms)));
+      } else if (mode === 'end') {
+        const s = snapMs(it.pe + dxMs, targets);
+        showSnap(s.snapped);
+        o.end = Math.round(Math.max(orig.start + 100, s.ms));
+      } else if (mode === 'fadein') o.fadeIn = Math.round(Math.max(0, orig.fadeIn + dxMs));
+      else o.fadeOut = Math.round(Math.max(0, orig.fadeOut - dxMs));
+      normalizeEffectItem(o);
+      drawTimeline();
+      if (!isSequencePlaying()) seekTo((mode === 'end' ? o.end - 1 : mode === 'move' || mode === 'start' ? o.start + Math.min(300, (o.end - o.start) / 2) : playheadMs) / 1000);
       return;
     }
     if (it.kind === 'zoom') {
@@ -570,7 +616,7 @@ function startItemDrag(e, it) {
     if (!moved) {
       undoStack.pop();
       // A plain click: put the playhead on it
-      const clickAt = it.kind === 'audio' ? pointerMs(e) : it.kind === 'zoom' && it.at !== null ? it.at : it.ps + Math.min(400, (it.pe - it.ps) / 2);
+      const clickAt = it.kind === 'audio' || it.kind === 'effect' ? pointerMs(e) : it.kind === 'zoom' && it.at !== null ? it.at : it.ps + Math.min(400, (it.pe - it.ps) / 2);
       seekTo(Math.min(programDurationMs(), clickAt) / 1000);
       renderTimeline();
       return;
@@ -579,6 +625,7 @@ function startItemDrag(e, it) {
     if (it.kind === 'shot') shots.sort((a, b) => a.start - b.start);
     projectChanged();
     if (it.kind === 'audio') renderAudioPanel();
+    if (it.kind === 'effect') renderFxPanel();
   };
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
@@ -753,6 +800,23 @@ function openAudioMenu(e, a) {
   ]);
 }
 
+function openEffectMenu(e, fx) {
+  e.preventDefault();
+  e.stopPropagation();
+  selectedEffectId = fx.id;
+  tlFocus = 'effect';
+  renderTimeline();
+  renderFxPanel();
+  showMenu(e, [
+    ...[0.5, 1, 1.5].map(v => [`${fx.intensity === v ? '● ' : ''}Intensity ${Math.round(v * 100)}%`, () => updateEffectItem(fx.id, { intensity: v })]),
+    ['Fade in + out 0.5 s', () => updateEffectItem(fx.id, { fadeIn: 500, fadeOut: 500 })],
+    ['Whole video', () => updateEffectItem(fx.id, { start: 0, end: programDurationMs() })],
+    null,
+    ['⚙ Open in the FX tab', () => switchTab('fx')],
+    ['🗑 Delete (Del)', () => removeEffectItem(fx.id)],
+  ]);
+}
+
 function closeClipMenu() {
   clipMenu.hidden = true;
 }
@@ -806,6 +870,7 @@ function deleteSelection() {
     else if (tlFocus === 'sub' && selectedSubtitleId) { pushHistory(); removeSubtitle(selectedSubtitleId); projectChanged(); }
     else if (tlFocus === 'shot' && selectedShotId) { removeShot(selectedShotId); selectedShotId = null; }
     else if (tlFocus === 'audio' && selectedAudioClipId) removeAudioClip(selectedAudioClipId);
+    else if (tlFocus === 'effect' && selectedEffectId) removeEffectItem(selectedEffectId);
     else if (tlFocus === 'zoom' && selectedClickIdx !== null && clicks[selectedClickIdx]) {
       pushHistory();
       clicks[selectedClickIdx].enabled = false; // events are recorded data: turned off, not deleted

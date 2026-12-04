@@ -1376,3 +1376,16 @@ body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select:
 }
 .guidelines-pop .text-actions { display: flex; align-items: center; gap: 6px; }
 .guidelines-pop .text-actions .text-hint { flex: 1; }
+
+/* Effects track + FX tab */
+.tl-item-effect { background: rgba(236, 72, 153, 0.28); border-color: rgba(244, 114, 182, 0.85); }
+.tl-item-effect:hover .tl-fade, .tl-item-effect.active .tl-fade { opacity: 1; }
+.fx-by { font-size: 9px; margin-left: 2px; }
+.fx-editor {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg3);
+}
+.fx-editor input[type="range"] { flex: 1; width: 100%; }
+.fx-editor input[type="number"] { width: 80px; }
+#fxHint.flash { color: #f5b041; }
+.sidebar-tabs { grid-template-columns: repeat(5, 1fr); }

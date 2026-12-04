@@ -455,6 +455,9 @@ TIMELINE, CLIPS AND MEDIA (shared with the human, who edits the same timeline by
   or "source" (default) to look at a file's own time.
 - import_media adds a video file to the bin (optionally straight onto the timeline); add_clip / split_clip /
   update_clip / move_clip / remove_clip edit the track. add_segment is the quick way to cut or speed up a source range.
+- Create what is missing: create_transition / create_effect / create_sound make new looks from JSON recipes with
+  math expressions (no code). Check the preview image they return before using them; they persist for the user's
+  next videos (list_fx). Effects go on the Effects track with add_effect (program time).
 - Transitions (update_clip transition): use sparingly — a hard cut is right between most steps of a demo. Use a
   short cross-fade (0.3–0.5 s) between scenes or files, dip-black for a change of topic / before the closing card,
   slide/push for "next step" in social formats. One or two kinds per video, never a different one at every cut.
@@ -753,6 +756,7 @@ server.registerTool('apply_edits', {
     'Runs several editor operations in order as ONE undo step. ops: [{ method, params }] where method is any ' +
     'editing tool name (update_events, set_camera, add_text, update_text, update_texts, remove_text, add_segment, ' +
     'add_clip, update_clip, split_clip, move_clip, remove_clip, add_audio_clip, update_audio_clip, remove_audio_clip, ' +
+    'add_effect, update_effect, remove_effect, ' +
     'add_shot, update_shot, remove_shot, add_image, update_image, remove_image, ' +
     'set_cursor, set_subtitles, ' +
     'update_subtitles, set_subtitle_style) and params its arguments. ' +
@@ -1317,6 +1321,141 @@ server.registerTool('remove_media', {
   description: 'Removes an imported video that no clip uses from the media bin.',
   inputSchema: { id: z.string() },
 }, (args) => run(async () => asText(await callEditor('remove_media', args))));
+
+// --- FX: create transitions, effects and sounds (JSON recipes) ---
+
+const EXPR_HELP =
+  'Any number may be an EXPRESSION string: + - * / % ^, comparisons, a ? b : c, PI, and sin cos tan abs min max ' +
+  'floor ceil round sqrt pow exp log clamp(x,a,b) lerp(a,b,t) step(e,x) smoothstep(a,b,x) ease easeIn easeOut ' +
+  'back (overshoot) noise(x) (smooth −1…1) rand(x) (hash 0…1) tri(x) square(x). No other code runs.';
+
+const LAYER_HELP =
+  'layers: drawn in order, each { src, x, y (px), scale, sx, sy, rotate (deg), ax, ay (anchor 0–1), opacity, ' +
+  'blend (normal multiply screen overlay soft-light hard-light lighten darken color-dodge difference add), ' +
+  'filter { blur px, brightness, contrast, saturate, grayscale, sepia, hue deg, invert }, ' +
+  'mask { shape: circle (cx, cy, r: 1 = covers the frame) | rect (x, y, w, h fractions) | diamond (cx, cy, r) | ' +
+  'wipe (angle deg, progress 0–1) | bars (count, progress, angle 0/90), invert } }. ' +
+  'Sources: color { color }, gradient { type linear|radial, colors: [css colours], angle | cx, cy, r }, ' +
+  'rect { color, left, top, w, h fractions }, vignette { amount }, grain { amount }, scanlines { spacing }.';
+
+server.registerTool('list_fx', {
+  title: 'List effects, transitions and sounds',
+  description: 'Lists every transition, effect and sound recipe available (built in and made by you before — they ' +
+    'persist across projects), and the effects placed on the Effects track.',
+  inputSchema: {},
+  annotations: { readOnlyHint: true },
+}, () => run(async () => asText(await callEditor('list_fx', {}))));
+
+server.registerTool('create_transition', {
+  title: 'Create a transition',
+  description:
+    'Defines a new transition look from a JSON recipe and returns a preview image (two frames of the project ' +
+    'run through it at 6 steps). Saved to the library (reusable in every project) and shown to the user with ✨. ' +
+    'Sources "a" (outgoing clip) and "b" (incoming); variables k (eased progress 0→1), W, H (px). ' +
+    `${LAYER_HELP} ${EXPR_HELP} ` +
+    'Example — circle reveal: [{"src":"a"},{"src":"b","mask":{"shape":"circle","r":"k*1.05"}}]. ' +
+    'Example — push with blur: [{"src":"a","x":"-k*W","filter":{"blur":"k*12"}},{"src":"b","x":"(1-k)*W"}]. ' +
+    'Check the preview: k=0 must look like the outgoing clip and k=1 like the incoming one. Same name = update.',
+  inputSchema: {
+    name: z.string().describe('Short id, e.g. "glitch-cut"'),
+    label: z.string().optional(),
+    desc: z.string().optional().describe('When to use it (shown to the user)'),
+    icon: z.string().max(4).optional(),
+    layers: z.array(z.record(z.string(), z.any())).min(1).max(12),
+  },
+}, (args) => run(async () => asImage(await callEditor('create_transition', args), `Transition ${args.name}`)));
+
+server.registerTool('create_effect', {
+  title: 'Create a video effect',
+  description:
+    'Defines a new effect / look for the Effects track from a JSON recipe and returns a preview (the frame at the ' +
+    'playhead, untouched and at three moments). Saved to the library and shown to the user with ✨. ' +
+    'Source "frame" is what the video shows at that moment (texts included); include it as a layer to transform / ' +
+    'filter it, or leave it out to draw on top. Variables: t (s since the effect started), d (its length), u = t/d, ' +
+    'k (intensity × fade in/out, 0–2), n (frame number), W, H, plus your params. ' +
+    'mix "alpha" (default): the result is blended with the original by k, so a look never needs k; mix "none": you ' +
+    'use k yourself (motion like shake / zoom, which would ghost if blended). Extra sources: rgbsplit { amount px, ' +
+    `angle }, pixelate { size px }. ${LAYER_HELP} ${EXPR_HELP} ` +
+    'Example — teal & orange grade: [{"src":"frame","filter":{"contrast":1.1,"saturate":1.15}},' +
+    '{"src":"gradient","colors":["rgba(0,140,160,0.18)","rgba(255,140,40,0.14)"],"angle":90,"blend":"soft-light"}]. ' +
+    'Same name = update. Keep looks subtle for product demos.',
+  inputSchema: {
+    name: z.string(),
+    label: z.string().optional(),
+    desc: z.string().optional(),
+    icon: z.string().max(4).optional(),
+    mix: z.enum(['alpha', 'none']).optional(),
+    params: z.record(z.string(), z.number()).optional().describe('Tunable numbers with defaults, usable as variables'),
+    layers: z.array(z.record(z.string(), z.any())).min(1).max(12),
+  },
+}, (args) => run(async () => asImage(await callEditor('create_effect', args), `Effect ${args.name}`)));
+
+server.registerTool('create_sound', {
+  title: 'Create a sound effect',
+  description:
+    'Synthesises a sound into the media bin (a WAV, optionally straight onto the audio track) and returns a picture ' +
+    'of it (waveform + spectrogram) and its levels. Either preset (whoosh, riser, click, pop, ding, success, impact, ' +
+    'typing, notify, or one you made — see list_fx) with optional length_scale, or a recipe: duration (s ≤ 30), ' +
+    'voices: [{ type: sine|square|sawtooth|triangle|noise, color: white|pink|brown (noise), start, end (s), ' +
+    'freq (Hz), detune (cents), gain, pan (−1…1), filter: { type: lowpass|highpass|bandpass|notch|peaking, freq, q, ' +
+    'gain } }], reverb: { seconds, mix }, gain. Each value: a number, an expression of t (s into the voice), ' +
+    `u (0→1) and d, or automation points [[seconds, value], …]. ${EXPR_HELP} ` +
+    'Example — whoosh: {"duration":0.7,"voices":[{"type":"noise","color":"pink","gain":[[0,0],[0.3,1],[0.7,0]],' +
+    '"filter":{"type":"bandpass","freq":[[0,300],[0.32,2600],[0.7,450]],"q":1.4}}]}. ' +
+    'The result is normalised to −1 dBFS: set loudness with the audio clip volume (sound effects 0.3–0.7 under ' +
+    'speech). Recipes are saved to the library by name.',
+  inputSchema: {
+    name: z.string().optional().describe('Name for a new recipe (required with voices)'),
+    preset: z.string().optional(),
+    length_scale: z.number().min(0.25).max(4).optional().describe('With preset: stretch it'),
+    label: z.string().optional(),
+    desc: z.string().optional(),
+    duration: z.number().min(0.02).max(30).optional(),
+    voices: z.array(z.record(z.string(), z.any())).max(16).optional(),
+    reverb: z.object({ seconds: z.number().min(0.1).max(4), mix: z.number().min(0).max(1) }).optional(),
+    gain: z.number().min(0).max(4).optional(),
+    normalize: z.boolean().optional(),
+    add_to_timeline: z.boolean().optional(),
+    at_sec: z.number().min(0).optional().describe('Program time for add_to_timeline (default the playhead)'),
+    volume: z.number().min(0).max(2).optional(),
+  },
+}, (args) => run(async () => asImage(await callEditor('create_sound', args), `Sound ${args.name || args.preset}`)));
+
+const effectFields = {
+  effect: z.string().describe('Effect name (list_fx): bw, warm, cool, punch, vignette, grain, focus, shake, glitch, pulse, leak, flash, cinema, pixelate, or yours'),
+  start_sec: z.number().min(0).describe('PROGRAM time (final video)'),
+  end_sec: z.number().min(0),
+  intensity: z.number().min(0).max(2).optional().describe('Default 1'),
+  fade_in_sec: z.number().min(0).max(10).optional(),
+  fade_out_sec: z.number().min(0).max(10).optional(),
+  params: z.record(z.string(), z.number()).optional(),
+};
+
+server.registerTool('add_effect', {
+  title: 'Add an effect to the video',
+  description: 'Places an effect on the Effects track over a stretch of the FINAL video (program time; it does not ' +
+    'move when clips are edited). Effects stack in order. Use looks sparingly: one grade for the whole video, ' +
+    'motion effects (shake, glitch, flash, pulse) for a second or two at a key moment. Undoable.',
+  inputSchema: effectFields,
+}, (args) => run(async () => asText(await callEditor('add_effect', args))));
+
+server.registerTool('update_effect', {
+  title: 'Update an effect',
+  description: 'Changes an effect on the Effects track by id (time range, intensity, fades, params, or the effect).',
+  inputSchema: { id: z.string(), ...Object.fromEntries(Object.entries(effectFields).map(([k, v]) => [k, v.optional()])) },
+}, (args) => run(async () => asText(await callEditor('update_effect', args))));
+
+server.registerTool('remove_effect', {
+  title: 'Remove an effect',
+  description: 'Deletes an effect from the Effects track. Undoable.',
+  inputSchema: { id: z.string() },
+}, (args) => run(async () => asText(await callEditor('remove_effect', args))));
+
+server.registerTool('delete_fx', {
+  title: 'Delete a recipe from the library',
+  description: 'Deletes a transition, effect or sound recipe you created (built-ins cannot be deleted).',
+  inputSchema: { kind: z.enum(['transition', 'effect', 'sound']), name: z.string() },
+}, (args) => run(async () => asText(await callEditor('delete_fx', args))));
 
 // --- Prompts (slash commands in Claude Code) ---
 

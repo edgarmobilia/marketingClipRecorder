@@ -93,6 +93,25 @@ The **Cursor** tab draws the pointer and the click marks over the video: *None*,
 Note that Chrome burns the real system cursor into tab recordings whenever the mouse moves, and no Chrome API can turn
 that off; keep the drawn cursor at least as large as the real one so it covers it.
 
+## Effects, transitions and sounds — built in or made by Claude
+
+The **FX** tab puts everything a click away:
+
+- **Effects** (*Black & white*, *Warm*, *Cool*, *Contrast punch*, *Vignette*, *Film grain*, *Soft focus*, *Camera
+  shake*, *Glitch*, *Zoom pulse*, *Light leak*, *Flash*, *Cinema bars*, *Pixelate*) go on the **Effects** row of the
+  timeline over any stretch of the final video: drag them, stretch their edges, drag the yellow dots to fade them,
+  set their intensity in the FX tab.
+- **Transitions** apply to the selected clip (or the cut nearest the playhead); besides the ones above there are
+  *Iris*, *Spin* and *Blinds*.
+- **Sounds** — whoosh, riser, click, pop, ding, success, impact, typing, notification — are synthesised on the spot
+  (any length) and dropped on the audio track at the playhead.
+
+Ask Claude for anything that is missing ("a glitchy transition for the reveal", "a warm 16 mm look", "a soft
+laser zap"): it designs it as a JSON recipe — layers with masks, blend modes, filters and transforms driven by math
+expressions, or a synth patch of oscillators, noise, filters and envelopes — checks the preview it gets back
+(frames for looks, a waveform + spectrogram for sounds) and saves it. What Claude makes appears in the FX tab with ✨
+and stays available for every future video. Recipes are data, not code: nothing Claude writes is executed.
+
 ## Your guidelines for Claude
 
 Press **📋 Claude guidelines** in the editor toolbar and paste the path of a `.md` file, or of a folder of `.md`

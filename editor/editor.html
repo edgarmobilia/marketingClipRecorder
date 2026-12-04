@@ -72,6 +72,7 @@
         <button class="sidebar-tab" data-tab="images">Images <span class="badge" id="imageCount">0</span></button>
         <button class="sidebar-tab" data-tab="subtitles" title="Subtitles">Subs <span class="badge" id="subtitleCount">0</span></button>
         <button class="sidebar-tab" data-tab="cursor">Cursor</button>
+        <button class="sidebar-tab" data-tab="fx" title="Effects, transitions and sounds — built in or made by Claude">FX <span class="badge" id="fxCount">0</span></button>
       </div>
 
       <!-- Media bin: the recording + imported videos -->
@@ -169,6 +170,11 @@
           <input type="file" id="subFileInput" accept=".srt,.vtt,text/vtt" hidden>
         </div>
         <div id="subtitleList" class="click-list"></div>
+      </div>
+
+      <!-- FX: effects, transitions and sound effects -->
+      <div class="tab-panel hidden" id="panel-fx">
+        <div id="fxPanel"></div>
       </div>
 
       <!-- Cursor & click effects, drawn in post -->
@@ -274,6 +280,9 @@
   <script src="texts.js"></script>
   <script src="images.js"></script>
   <script src="transitions.js"></script>
+  <script src="fxlang.js"></script>
+  <script src="fxrender.js"></script>
+  <script src="synth.js"></script>
   <script src="audiotrack.js"></script>
   <script src="segments.js"></script>
   <script src="media.js"></script>
@@ -283,6 +292,7 @@
   <script src="analysis.js"></script>
   <script src="subtitles.js"></script>
   <script src="export.js"></script>
+  <script src="fxpanel.js"></script>
   <script src="guidelines.js"></script>
   <script src="bridge.js"></script>
 </body>

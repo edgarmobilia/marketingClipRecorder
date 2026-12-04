@@ -241,6 +241,87 @@ function serializeAudioClip(a) {
   };
 }
 
+function serializeEffect(e) {
+  const r = effectRegistry[e.effect] || {};
+  return {
+    id: e.id, effect: e.effect, label: r.label || e.effect,
+    start_sec: round(e.start / 1000), end_sec: round(e.end / 1000),   // program time
+    intensity: e.intensity, fade_in_sec: round(e.fadeIn / 1000), fade_out_sec: round(e.fadeOut / 1000),
+    params: e.params,
+  };
+}
+
+// A grid of small frames, labelled, as JPEG base64
+function previewGrid(canvases, labels, cols = 3, tw = 320) {
+  const th = Math.round(tw * previewCanvas.height / previewCanvas.width);
+  const labelH = 20, rows = Math.ceil(canvases.length / cols);
+  const sheet = document.createElement('canvas');
+  sheet.width = cols * tw;
+  sheet.height = rows * (th + labelH);
+  const g = sheet.getContext('2d');
+  g.fillStyle = '#111';
+  g.fillRect(0, 0, sheet.width, sheet.height);
+  g.font = '600 13px system-ui, sans-serif';
+  g.textBaseline = 'middle';
+  canvases.forEach((cv, i) => {
+    const x = (i % cols) * tw, y = Math.floor(i / cols) * (th + labelH);
+    g.drawImage(cv, x, y + labelH, tw, th);
+    g.fillStyle = '#ddd';
+    g.fillText(labels[i], x + 6, y + labelH / 2);
+  });
+  return sheet.toDataURL('image/jpeg', 0.82).split(',')[1];
+}
+
+function snapshotCanvas() {
+  const c = document.createElement('canvas');
+  c.width = previewCanvas.width;
+  c.height = previewCanvas.height;
+  c.getContext('2d').drawImage(previewCanvas, 0, 0);
+  return c;
+}
+
+// Two real frames of the project (a quarter and three quarters in) run
+// through the transition at six steps
+async function transitionPreview(key) {
+  const dur = programDurationMs() / 1000;
+  await renderAt(dur * 0.25, true, false, { timebase: 'program' });
+  const a = snapshotCanvas();
+  await renderAt(dur * 0.75, true, false, { timebase: 'program' });
+  const b = snapshotCanvas();
+  const W = previewCanvas.width, H = previewCanvas.height;
+  const frames = [], labels = [];
+  for (const k of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, W, H);
+    g.save();
+    TRANSITIONS[key].draw(g, a, b, k, W, H);
+    g.restore();
+    frames.push(c);
+    labels.push(`k = ${k}`);
+  }
+  return { mime: 'image/jpeg', image: previewGrid(frames, labels) };
+}
+
+// The frame at the playhead, untouched and with the effect at three moments
+async function effectPreview(key) {
+  const recipe = effectRegistry[key];
+  await renderAt(playheadMs / 1000, true, false, { timebase: 'program' });
+  const base = snapshotCanvas();
+  const W = previewCanvas.width, H = previewCanvas.height;
+  const frames = [base], labels = ['original'];
+  for (const u of [0.1, 0.5, 0.9]) {
+    ctx.drawImage(base, 0, 0);
+    applyRecipe(recipe, { ...recipe.params, t: u * 3, d: 3, u, k: 1, n: Math.round(u * 180), W, H }, W, H);
+    frames.push(snapshotCanvas());
+    labels.push(`u = ${u} (t = ${(u * 3).toFixed(1)} s)`);
+  }
+  ctx.drawImage(base, 0, 0);
+  return { mime: 'image/jpeg', image: previewGrid(frames, labels, 2) };
+}
+
 function serializeMedia(m) {
   return {
     id: m.id,
@@ -259,6 +340,7 @@ function serializeTimeline() {
     clips: clipLayout().map(serializeClip),
     audio_clips: [...audioClips].sort((a, b) => a.start - b.start).map(serializeAudioClip),
     transition_types: Object.fromEntries(Object.entries(TRANSITIONS).map(([k, fx]) => [k, fx.desc])),
+    effects: [...effectItems].sort((a, b) => a.start - b.start).map(serializeEffect),
     // Stretches of the recording that are not in the final video
     cuts: cutRanges(MAIN_MEDIA).map(r => ({ start_sec: round(r.start / 1000), end_sec: round(r.end / 1000) })),
   };
@@ -457,7 +539,9 @@ async function renderAt(timeSec, rendered, safeZones = false, where = {}) {
   const el = mediaEl(at.mediaId);
   await seekExact(at.srcMs / 1000, el);
   at.srcMs = el.currentTime * 1000;
-  drawFrameAt(at, { raw: !rendered, guides: rendered && safeZones ? 'always' : false });
+  drawFrameAt(at, { raw: !rendered });
+  if (rendered && at.programMs !== null && at.programMs !== undefined) applyEffects(at.programMs);
+  if (rendered && safeZones) drawSafeZoneGuide(previewCanvas.width, previewCanvas.height);
   // The human's playhead follows what Claude looks at
   playheadMs = at.programMs ?? toProgramMsNear(at.mediaId, at.srcMs);
   updateTimeDisplay(playheadMs / 1000);
@@ -867,6 +951,77 @@ const BRIDGE_METHODS = {
 
   async set_guidelines_path({ path = '' }) {
     return { guidelines_path: await setGuidelinesPath(path) || null };
+  },
+
+  // --- FX: recipes (transitions, effects, sounds) and the Effects track ---
+
+  async list_fx() {
+    const desc = r => ({ label: r.label, description: r.desc || '', made_by_claude: !!r.by });
+    return {
+      transitions: Object.fromEntries(Object.entries(TRANSITIONS).map(([k, t]) => [k, { label: t.label, description: t.desc || '', made_by_claude: !!(t.spec && t.spec.by) }])),
+      effects: Object.fromEntries(Object.entries(effectRegistry).map(([k, r]) => [k, { ...desc(r), params: r.params || {}, mix: r.mix || 'alpha' }])),
+      sounds: Object.fromEntries(Object.entries(soundRegistry()).map(([k, r]) => [k, { ...desc(r), duration_sec: r.duration }])),
+      effects_on_timeline: effectItems.map(serializeEffect),
+    };
+  },
+
+  async create_transition({ name, label, desc, icon, layers }) {
+    const key = defineTransition(name, { label, desc, icon, layers });
+    return { transition: key, ...(await transitionPreview(key)),
+      note: 'Preview: outgoing → incoming clip at k = 0, 0.2, 0.4, 0.6, 0.8, 1. Use it with update_clip transition.' };
+  },
+
+  async create_effect({ name, label, desc, icon, layers, params, mix }) {
+    const key = defineEffect(name, { label, desc, icon, layers, params, mix });
+    return { effect: key, ...(await effectPreview(key)),
+      note: 'Preview: the frame at the playhead, untouched and then at u = 0.1, 0.5, 0.9 of a 3 s effect. Place it with add_effect.' };
+  },
+
+  async create_sound({ name, preset, length_scale, add_to_timeline = false, at_sec, volume, ...recipe }) {
+    const isRecipe = Array.isArray(recipe.voices);
+    if (!isRecipe && !preset) throw new Error('Pass a preset name, or a recipe with duration and voices');
+    setClaudeStatus('busy', 'Claude: making a sound…');
+    const { media, buffer, key } = await createSound(isRecipe
+      ? { name, recipe }
+      : { preset, scaleDuration: length_scale || 1 });
+    let audio_clip = null;
+    if (add_to_timeline) {
+      audio_clip = serializeAudioClip(addAudioClip({ mediaId: media.id, start: secToMs(at_sec) ?? playheadMs, out: media.durationMs, volume }));
+    }
+    return {
+      sound: key, media: serializeMedia(media), audio_clip, stats: soundStats(buffer),
+      mime: 'image/jpeg', image: soundPicture(buffer),
+      note: 'Picture: waveform (top) and spectrogram (bottom, log frequency 50 Hz–16 kHz). Normalised to −1 dBFS.',
+    };
+  },
+
+  async add_effect({ effect, start_sec, end_sec, intensity, fade_in_sec, fade_out_sec, params }) {
+    const e = addEffectItem({
+      effect, start: secToMs(start_sec), end: secToMs(end_sec), intensity,
+      fadeIn: secToMs(fade_in_sec), fadeOut: secToMs(fade_out_sec), params,
+    });
+    switchTab('fx');
+    await renderAt((e.start + Math.min(600, (e.end - e.start) / 2)) / 1000, true, false, { timebase: 'program' });
+    return serializeEffect(e);
+  },
+
+  async update_effect({ id, effect, start_sec, end_sec, intensity, fade_in_sec, fade_out_sec, params }) {
+    return serializeEffect(updateEffectItem(id, {
+      effect, start: secToMs(start_sec), end: secToMs(end_sec), intensity,
+      fadeIn: secToMs(fade_in_sec), fadeOut: secToMs(fade_out_sec), params,
+    }));
+  },
+
+  async remove_effect({ id }) {
+    removeEffectItem(id);
+    return { removed: id };
+  },
+
+  async delete_fx({ kind, name }) {
+    const k = { transition: 'transitions', effect: 'effects', sound: 'sounds' }[kind];
+    if (!k) throw new Error('kind must be transition, effect or sound');
+    deleteRecipe(k, name);
+    return { deleted: name };
   },
 
   async remove_media({ id }) {
